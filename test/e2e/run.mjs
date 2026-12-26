@@ -1,0 +1,191 @@
+// Uses the app the way a person does: real mouse, real keyboard, real downloads.
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { launch } from './browser.mjs'
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-animation-e2e-'))
+let passed = 0
+const check = async (name, fn) => {
+  await fn()
+  passed++
+  console.log('ok  ', name)
+}
+
+async function editing() {
+  const { page, close, errors } = await launch()
+  const js = (fn, arg) => page.evaluate(fn, arg)
+  const where = (id) => js((id) => {
+    const { ed, view } = window.nekoAnimation
+    const i = id === 'hips' ? ed.rig.human.get('center:hips') : typeof id === 'string' && id.endsWith('*') ? ed.limbs.find((l) => l.id === id.slice(0, -1)).middle : ed.limbs.find((l) => l.id === id).end
+    const p = view.joints().find((j) => j.i === i)
+    const box = document.querySelector('#view').getBoundingClientRect()
+    const m = ed.rig.nodes[i].object.matrixWorld.elements
+    return { x: p.x + box.x, y: p.y + box.y, world: [m[12], m[13], m[14]] }
+  }, id)
+  const drag = async (from, dx, dy) => {
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(from.x + dx / 2, from.y + dy / 2, { steps: 5 })
+    await page.mouse.move(from.x + dx, from.y + dy, { steps: 5 })
+    await page.mouse.up()
+    await page.waitForTimeout(60)
+  }
+  const far = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]))
+  await js(() => window.nekoAnimation.ed.newClip(false))
+
+  await check('dragging a hand with IK moves the hand to the pointer', async () => {
+    const a = await where('left-hand')
+    await drag(a, -70, 50)
+    const b = await where('left-hand')
+    assert.ok(Math.hypot(b.x - a.x + 70, b.y - a.y - 50) < 3, `hand is at ${b.x - a.x}, ${b.y - a.y}`)
+    assert.equal(await js(() => window.nekoAnimation.ed.canUndo), 'Move left hand')
+  })
+  await check('one drag is one undo step', async () => {
+    const before = await where('left-hand')
+    await page.keyboard.press('Control+z')
+    assert.ok(far((await where('left-hand')).world, before.world) > 0.05)
+    assert.deepEqual(await js(() => Object.keys(window.nekoAnimation.ed.clip.tracks)), [])
+    await page.keyboard.press('Control+Shift+z')
+    assert.ok(far((await where('left-hand')).world, before.world) < 1e-6)
+  })
+  await check('pinned feet stay put while the body is dragged with the gizmo', async () => {
+    await page.click('.limb-row:nth-child(3) .pin')
+    await page.click('.limb-row:nth-child(4) .pin')
+    const [l, r] = [await where('left-foot'), await where('right-foot')]
+    await page.keyboard.press('End')
+    const hips = await where('hips')
+    await page.mouse.click(hips.x, hips.y)
+    await page.waitForTimeout(100)
+    // The up arrow of the gizmo sits above the joint.
+    await drag({ x: hips.x, y: hips.y - 42 }, 0, 60)
+    const low = await where('hips')
+    assert.ok(hips.world[1] - low.world[1] > 0.1, `hips moved ${hips.world[1] - low.world[1]}`)
+    for (const f of [0, 13, 37, 60]) {
+      await js((f) => window.nekoAnimation.ed.setFrame(f), f)
+      assert.ok(far((await where('left-foot')).world, l.world) < 1e-4 && far((await where('right-foot')).world, r.world) < 1e-4, `foot slid at ${f}`)
+    }
+  })
+  await check('dragging a knee swings it and leaves the pinned foot alone', async () => {
+    await page.keyboard.press('End')
+    const [knee, foot] = [await where('left-foot*'), await where('left-foot')]
+    await drag(knee, 30, 0)
+    assert.ok(far((await where('left-foot*')).world, knee.world) > 0.03)
+    assert.ok(far((await where('left-foot')).world, foot.world) < 1e-4)
+  })
+  await check('unpinning halfway lets go without a jump', async () => {
+    await js(() => window.nekoAnimation.ed.setFrame(40))
+    const held = await where('left-foot')
+    await page.click('.limb-row:nth-child(3) .pin')
+    assert.ok(far((await where('left-foot')).world, held.world) < 1e-3)
+    assert.equal(await js(() => window.nekoAnimation.ed.clip.pins.find((p) => p.limb === 'left-foot').end), 40)
+    assert.equal(await page.getAttribute('.limb-row:nth-child(3) .pin', 'aria-pressed'), 'false')
+  })
+  await check('IK off: the hand no longer drags', async () => {
+    await js(() => window.nekoAnimation.ed.setFrame(0))
+    await page.click('.limb-row:nth-child(2) button:nth-child(2)')
+    const a = await where('right-hand')
+    await drag(a, 60, 40)
+    assert.ok(far((await where('right-hand')).world, a.world) < 1e-6)
+    await page.click('.limb-row:nth-child(2) button:nth-child(2)')
+  })
+  await check('timeline: scrub, then drag a key to another frame', async () => {
+    const box = await page.locator('canvas.timeline').boundingBox()
+    const x = (f) => js((f) => 176 + 10 + (f * (document.querySelector('#timeline').clientWidth - 176 - 28)) / 60, f)
+    await page.mouse.click(box.x + (await x(30)), box.y + 12)
+    assert.equal(await js(() => window.nekoAnimation.ed.frame), 30)
+    // "All keys" is the first row; the hips key is at the last frame.
+    const [from, to] = [await x(60), await x(50)]
+    await drag({ x: box.x + from, y: box.y + 34 }, to - from, 0)
+    const frames = await js(() => window.nekoAnimation.ed.clip.tracks['Hips|p'].map((k) => k.f))
+    assert.deepEqual(frames, [0, 50])
+  })
+  await check('auto-key off keeps changes loose until K', async () => {
+    await page.click('.auto')
+    await js(() => window.nekoAnimation.ed.setFrame(20))
+    await drag(await where('left-hand'), 20, -30)
+    const keyed = () => js(() => window.nekoAnimation.ed.clip.tracks['LeftUpperArm|q'].some((k) => k.f === 20))
+    assert.equal(await keyed(), false)
+    await page.keyboard.press('k')
+    assert.equal(await keyed(), true)
+    await page.click('.auto')
+  })
+  await check('typing a bone name and an angle works', async () => {
+    await page.fill('input[aria-label="Find a bone"]', 'head')
+    await page.click('.tree button:visible')
+    await page.fill('.xyz input[aria-label="Y"] >> nth=0', '30')
+    await page.keyboard.press('Enter')
+    const y = await js(() => { const { ed } = window.nekoAnimation; const q = ed.rig.nodes[ed.rig.byKey.get('Head')].object.quaternion; return (2 * Math.asin(q.y) * 180) / Math.PI })
+    assert.ok(Math.abs(y - 30) < 0.01, `head turned ${y}`)
+  })
+  await check('plays, loops and stops', async () => {
+    await page.locator('#view').focus().catch(() => {})
+    await page.keyboard.press('Space')
+    await page.waitForFunction(() => window.nekoAnimation.ed.playing && window.nekoAnimation.ed.frame !== 20)
+    await page.keyboard.press('Space')
+    assert.ok(await js(() => !window.nekoAnimation.ed.playing && Number.isInteger(window.nekoAnimation.ed.frame)))
+  })
+  assert.deepEqual(errors, [])
+  await close()
+}
+
+async function files() {
+  const { page, close, errors, context, base } = await launch({ fresh: false })
+  const save = async (label, name) => {
+    const [d] = await Promise.all([page.waitForEvent('download'), page.click(`#top button:text-is("${label}")`)])
+    const to = path.join(tmp, name)
+    await d.saveAs(to)
+    return to
+  }
+  const facts = () => page.evaluate(() => { const { ed } = window.nekoAnimation; return { bones: ed.rig.nodes.length, limbs: ed.limbs.length, clips: ed.clips.map((c) => c.name), pins: ed.clip.pins.length, keys: Object.values(ed.clip.tracks).flat().length, length: ed.clip.length } })
+  const open = async (file) => {
+    page.once('dialog', (d) => d.accept())
+    await page.setInputFiles('#file', file)
+    await page.waitForFunction((n) => window.nekoAnimation.ed.model.file.name === n || document.querySelector('#toast.show.bad'), path.basename(file))
+    await page.waitForTimeout(150)
+  }
+  const start = await facts()
+  let glb
+  await check('exports a GLB that opens again with its animation', async () => {
+    glb = await save('Export', 'mannequin.glb')
+    const project = await save('Save', 'mine.nekoanim')
+    await open(glb)
+    const f = await facts()
+    assert.deepEqual([f.bones, f.limbs, f.clips, f.length], [start.bones, 4, ['Squat and wave'], 90])
+    // Exporting a file we opened writes into that same file: same size plus animation only.
+    const again = await save('Export', 'again.glb')
+    assert.ok(fs.statSync(again).size > 100000)
+    await page.setInputFiles('#file', project)
+    await page.waitForFunction(() => window.nekoAnimation.ed.model.file.name === 'Mannequin')
+    assert.deepEqual(await facts(), start)
+  })
+  await check('a file that is not a model gives a plain message and keeps your work', async () => {
+    const bad = path.join(tmp, 'bad.glb')
+    fs.writeFileSync(bad, 'nonsense')
+    await page.setInputFiles('#file', bad)
+    await page.waitForSelector('#toast.show.bad')
+    assert.deepEqual(await facts(), start)
+  })
+  await check('your work is still there after closing the page', async () => {
+    await open(glb)
+    await page.evaluate(() => { const { ed } = window.nekoAnimation; ed.setFrame(10); ed.togglePin(ed.limbs[0]) })
+    await page.waitForTimeout(1300)
+    const before = await facts()
+    await page.close()
+    const next = await context.newPage()
+    await next.goto(base)
+    await next.waitForSelector('body.ready')
+    const after = await next.evaluate(() => { const { ed } = window.nekoAnimation; return [ed.model.file.name, ed.clip.pins.length, Object.values(ed.clip.tracks).flat().length] })
+    assert.deepEqual(after, ['mannequin.glb', before.pins, before.keys])
+  })
+  assert.deepEqual(errors, [])
+  await close()
+}
+
+const results = await Promise.allSettled([editing(), files()])
+fs.rmSync(tmp, { recursive: true, force: true })
+const failed = results.filter((r) => r.status === 'rejected')
+for (const f of failed) console.error('FAILED', f.reason)
+console.log(`${passed} browser checks passed, ${failed.length} group(s) failed`)
+process.exit(failed.length ? 1 : 0)

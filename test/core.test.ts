@@ -1,0 +1,380 @@
+import { Bone, Group, Matrix4, Mesh, Quaternion, Skeleton, SkinnedMesh, Vector3 } from 'three'
+import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { bakeForFile, bakeForThree, importClip } from '../src/core/bake'
+import { addPin, copyKeys, deleteKeys, emptyClip, keyName, moveKeys, pasteKeys, pinAt, pinWeight, releasePin, setFps, setLength, writeKey } from '../src/core/clip'
+import { reduceTrack, sampleTrack, setKey } from '../src/core/curve'
+import { injectAnimations, readGlb, writeGlb } from '../src/core/glb'
+import { HAND_SHAPES, handPose } from '../src/core/hands'
+import { solveTwoBone, turnInWorld, worldPos, worldRot } from '../src/core/ik'
+import { makeMannequin } from '../src/core/mannequin'
+import { mergeRepeatedBones } from '../src/core/merge'
+import { mirrorPose } from '../src/core/mirror'
+import { readName } from '../src/core/names'
+import { anchorPin, applyPose, keyLimb, reach, resetPose, swivel } from '../src/core/pose'
+import { checkState, packProject, unpackProject } from '../src/core/project'
+import { buildRig, customLimb, type Limb, type Rig } from '../src/core/rig'
+import { trackId, type Clip, type Pin, type Track } from '../src/core/types'
+
+const v = (x: number, y: number, z: number): Vector3 => new Vector3(x, y, z)
+let rig: Rig
+beforeEach(() => { rig = buildRig(makeMannequin()) })
+const limb = (id: string): Limb => rig.limbs.find((l) => l.id === id)!
+const end = (id: string): Vector3 => worldPos(rig.nodes[limb(id).end]!.object)
+const node = (name: string): number => rig.byKey.get(name)!
+
+const pinHere = (clip: Clip, id: string, start: number, stop: number | null, ease = 0): Clip => {
+  applyPose(rig, clip, start)
+  const o = rig.nodes[limb(id).end]!.object
+  return addPin(clip, { limb: id, start, end: stop, pos: worldPos(o).toArray(), rot: worldRot(o).toArray() as unknown as Pin['rot'], lockRot: true, ease })
+}
+/** Squat and sway: hips drop, slide and twist. */
+const moving = (): Clip => {
+  let c = emptyClip('squat', 30, 60)
+  const hips = trackId('Hips', 'p')
+  c = writeKey(c, hips, 0, [0, 0.98, 0])
+  c = writeKey(c, hips, 25, [0.12, 0.62, 0.05])
+  c = writeKey(c, hips, 60, [-0.05, 0.93, 0])
+  const twist = new Quaternion().setFromAxisAngle(v(0, 1, 0), 0.5)
+  return writeKey(c, trackId('Hips', 'q'), 25, twist.toArray(), [0, 0, 0, 1])
+}
+
+describe('curves', () => {
+  it('holds still between equal keys and never overshoots', () => {
+    const t: Track = [0, 0, 1, 1, 0].map((x, i) => ({ f: i * 10, v: [x], e: 'auto' }))
+    for (let f = 0; f <= 10; f += 0.5) expect(sampleTrack(t, f, false)[0]).toBeCloseTo(0, 9)
+    for (let f = 0; f <= 40; f += 0.25) {
+      const x = sampleTrack(t, f, false)[0]!
+      expect(x).toBeGreaterThanOrEqual(-1e-9)
+      expect(x).toBeLessThanOrEqual(1 + 1e-9)
+    }
+  })
+  it('turns the short way round', () => {
+    const q = new Quaternion().setFromAxisAngle(v(0, 1, 0), 0.4)
+    const t = setKey(setKey(undefined, 0, [0, 0, 0, 1]), 10, [-q.x, -q.y, -q.z, -q.w])
+    for (const e of ['auto', 'linear', 'smooth'] as const) {
+      const mid = new Quaternion(...(sampleTrack([{ ...t[0]!, e }, t[1]!], 5, true) as [number, number, number, number]))
+      expect(mid.angleTo(new Quaternion())).toBeCloseTo(0.2, 3)
+    }
+  })
+  it('runs smoothly through the loop point', () => {
+    const t: Track = [[0, 0], [10, 1], [20, 0], [30, -1], [40, 0]].map(([f, x]) => ({ f: f!, v: [x!], e: 'auto' }))
+    const speed = (f: number): number => sampleTrack(t, f + 0.1, false, 40)[0]! - sampleTrack(t, f, false, 40)[0]!
+    expect(speed(0)).toBeCloseTo(speed(39.9), 3)
+    expect(speed(0)).toBeGreaterThan(0.005)
+  })
+  it('simplifies dense keys within tolerance', () => {
+    const dense: Track = Array.from({ length: 121 }, (_, f) => ({ f, v: [Math.sin(f / 15)], e: 'linear' }))
+    const lean = reduceTrack(dense, false, 0.01)
+    expect(lean.length).toBeLessThan(25)
+    for (const k of dense) expect(Math.abs(sampleTrack(lean, k.f, false)[0]! - k.v[0]!)).toBeLessThanOrEqual(0.0101)
+  })
+})
+
+describe('two-bone IK', () => {
+  it('puts the tip on any reachable target and keeps bone lengths', () => {
+    const [a, b, c] = [v(0, 1, 0), v(0.02, 0.55, 0.03), v(0, 0.1, 0)]
+    for (let i = 0; i < 500; i++) {
+      const dir = v(Math.sin(i * 1.7), Math.cos(i * 2.3), Math.sin(i * 0.9 + 1)).normalize()
+      const target = a.clone().addScaledVector(dir, 0.08 + 0.8 * ((i * 0.618) % 1))
+      const s = solveTwoBone(a, b, c, target, v(0, 0, 1))
+      const elbow = b.clone().sub(a).applyQuaternion(s.upper).add(a)
+      const tip = c.clone().sub(b).applyQuaternion(s.upper).applyQuaternion(s.middle).add(elbow)
+      expect(tip.distanceTo(target)).toBeLessThan(1e-4)
+    }
+  })
+  it('stretches toward a target that is too far', () => {
+    const s = solveTwoBone(v(0, 0, 0), v(1, 0, 0.01), v(2, 0, 0), v(0, 9, 0), v(0, 0, 1))
+    expect(s.reached).toBe(false)
+    const tip = v(1, 0, 0.01).applyQuaternion(s.upper).add(v(1, 0, -0.01).applyQuaternion(s.upper).applyQuaternion(s.middle))
+    expect(tip.x).toBeCloseTo(0, 2)
+    expect(tip.y).toBeCloseTo(2, 2)
+  })
+  it('bends a straight leg forward and a straight arm back, on both sides', () => {
+    for (const side of ['left', 'right']) {
+      resetPose(rig); rig.root.updateMatrixWorld(true)
+      const foot = limb(`${side}-foot`)
+      reach(rig, foot, end(foot.id).add(v(0, 0.3, 0)))
+      expect(worldPos(rig.nodes[foot.middle]!.object).z).toBeGreaterThan(0.15)
+      const hand = limb(`${side}-hand`)
+      reach(rig, hand, end(hand.id).multiplyScalar(1).add(v(side === 'left' ? -0.2 : 0.2, 0, 0)))
+      expect(worldPos(rig.nodes[hand.middle]!.object).z).toBeLessThan(-0.08)
+    }
+  })
+  it('never flips the knee while the foot moves smoothly', () => {
+    const foot = limb('left-foot')
+    let before: Vector3 | undefined
+    for (let i = 0; i <= 400; i++) {
+      resetPose(rig); rig.root.updateMatrixWorld(true)
+      // From fully stretched to deeply bent and round the body.
+      const t = i / 400
+      reach(rig, foot, v(0.09 + 0.2 * Math.sin(t * 6), 0.08 + 0.45 * t, 0.25 * Math.sin(t * 9)))
+      const knee = worldPos(rig.nodes[foot.middle]!.object)
+      if (before) expect(knee.distanceTo(before)).toBeLessThan(0.03)
+      before = knee
+    }
+  })
+  it('swivel moves the knee but not the foot', () => {
+    applyPose(rig, emptyClip('x'), 0)
+    const foot = limb('left-foot')
+    reach(rig, foot, end('left-foot').add(v(0, 0.25, 0)))
+    const [at, knee] = [end('left-foot'), worldPos(rig.nodes[foot.middle]!.object)]
+    swivel(rig, foot, 0.6)
+    expect(end('left-foot').distanceTo(at)).toBeLessThan(1e-6)
+    expect(worldPos(rig.nodes[foot.middle]!.object).distanceTo(knee)).toBeGreaterThan(0.08)
+  })
+})
+
+describe('pins', () => {
+  it('holds a foot in place and angle through hip motion, between frames too', () => {
+    const c = pinHere(pinHere(moving(), 'left-foot', 0, null), 'right-foot', 0, null)
+    applyPose(rig, c, 0)
+    const [at, angle] = [end('left-foot'), worldRot(rig.nodes[limb('left-foot').end]!.object)]
+    for (let f = 0; f <= 60; f += 0.5) {
+      expect(applyPose(rig, c, f)).toEqual([])
+      expect(end('left-foot').distanceTo(at)).toBeLessThan(1e-4)
+      expect(worldRot(rig.nodes[limb('left-foot').end]!.object).angleTo(angle)).toBeLessThan(1e-3)
+    }
+    // Without the pin that same foot really does slide.
+    applyPose(rig, { ...c, pins: [] }, 25)
+    expect(end('left-foot').distanceTo(at)).toBeGreaterThan(0.2)
+  })
+  it('holds a hand while the chest leans', () => {
+    let c = emptyClip('lean')
+    applyPose(rig, c, 0)
+    reach(rig, limb('right-hand'), v(-0.35, 1.05, 0.3))
+    c = keyLimb(rig, c, limb('right-hand'), 0)
+    c = writeKey(c, trackId('Chest', 'q'), 30, new Quaternion().setFromAxisAngle(v(1, 0, 0), 0.4).toArray(), [0, 0, 0, 1])
+    c = pinHere(c, 'right-hand', 0, null)
+    for (let f = 0; f <= 60; f++) {
+      applyPose(rig, c, f)
+      expect(end('right-hand').distanceTo(v(-0.35, 1.05, 0.3))).toBeLessThan(1e-4)
+    }
+  })
+  it('reports a pin that cannot be reached', () => {
+    const c = pinHere(moving(), 'left-foot', 0, null)
+    const high = writeKey(c, trackId('Hips', 'p'), 25, [0, 1.6, 0])
+    expect(applyPose(rig, high, 25)).toEqual(['left-foot'])
+  })
+  it('lets go without a jump once anchored', () => {
+    let c = pinHere(moving(), 'left-foot', 0, null)
+    c = releasePin(c, c.pins[0]!.id, 40)
+    const jump = (clip: Clip): number => {
+      applyPose(rig, clip, 39.999)
+      const a = end('left-foot')
+      applyPose(rig, clip, 40)
+      return a.distanceTo(end('left-foot'))
+    }
+    expect(jump(c)).toBeGreaterThan(0.05)
+    expect(jump(anchorPin(rig, c, limb('left-foot'), c.pins[0]!, 40, rig.limbs))).toBeLessThan(1e-3)
+  })
+  it('eases in and out when asked', () => {
+    const c = pinHere(moving(), 'left-foot', 20, 40, 5)
+    const w = (f: number): number => pinWeight(c, c.pins[0]!, f)
+    expect([w(14), w(20), w(39), w(46)]).toEqual([0, 1, 1, 0])
+    expect(w(42)).toBeGreaterThan(w(43))
+  })
+  it('keeps one pin per limb at a time', () => {
+    let c = pinHere(emptyClip('x', 30, 60), 'left-foot', 30, null)
+    c = pinHere(c, 'left-foot', 10, null)
+    c = pinHere(c, 'left-foot', 20, null)
+    const spans = c.pins.map((p) => [p.start, p.end]).sort((a, b) => a[0]! - b[0]!)
+    expect(spans).toEqual([[10, 20], [20, 30], [30, null]])
+    expect(pinAt(c, 'left-foot', 5)).toBeUndefined()
+    expect(releasePin(c, pinAt(c, 'left-foot', 10)!.id, 10).pins).toHaveLength(2)
+  })
+})
+
+describe('rig detection', () => {
+  const styles: Record<string, (side: 'L' | 'R') => string[]> = {
+    Mixamo: (s) => { const S = s === 'L' ? 'Left' : 'Right'; return ['Arm', 'ForeArm', 'Hand', 'UpLeg', 'Leg', 'Foot'].map((p) => `mixamorig:${S}${p}`) },
+    'Blender Rigify': (s) => ['upper_arm', 'forearm', 'hand', 'thigh', 'shin', 'foot'].map((p) => `DEF-${p}.${s}`),
+    Unreal: (s) => ['upperarm', 'lowerarm', 'hand', 'thigh', 'calf', 'foot'].map((p) => `${p}_${s.toLowerCase()}`),
+    VRoid: (s) => ['UpperArm', 'LowerArm', 'Hand', 'UpperLeg', 'LowerLeg', 'Foot'].map((p) => `J_Bip_${s}_${p}`),
+    '3ds Max': (s) => ['UpperArm', 'Forearm', 'Hand', 'Thigh', 'Calf', 'Foot'].map((p) => `Bip01 ${s} ${p}`),
+    'glued side': (s) => ['upper_arm', 'forearm', 'hand', 'thigh', 'shin', 'foot'].map((p) => `${p}${s}`),
+    'joint names': (s) => { const S = s === 'L' ? 'left' : 'right'; return ['shoulder', 'elbow', 'wrist', 'hip', 'knee', 'ankle'].map((p) => `${S}_${p}`) },
+  }
+  for (const [style, names] of Object.entries(styles)) {
+    it(`finds both hands and feet: ${style}`, () => {
+      const root = new Group()
+      const make = (name: string, parent: Bone | Group, at: [number, number, number]): Bone => {
+        const b = new Bone(); b.name = name; b.position.set(...at); parent.add(b); return b
+      }
+      const hips = make('Pelvis', root, [0, 1, 0])
+      for (const side of ['L', 'R'] as const) {
+        const s = side === 'L' ? 1 : -1
+        const [ua, la, h, ul, ll, f] = names(side) as [string, string, string, string, string, string]
+        const arm = make(ua, hips, [0.2 * s, 0.4, 0])
+        make(`${ua}_twist_01`, arm, [0.1 * s, 0, 0])
+        const hand = make(h, make(la, arm, [0.25 * s, 0, 0]), [0.25 * s, 0, 0])
+        make(side === 'L' ? 'index_01_l' : 'index_01_r', hand, [0.08 * s, 0, 0])
+        make(f, make(ll, make(ul, hips, [0.1 * s, -0.1, 0]), [0, -0.4, 0]), [0, -0.4, 0])
+      }
+      const r = buildRig(root)
+      expect(r.limbs.map((l) => l.id).sort()).toEqual(['left-foot', 'left-hand', 'right-foot', 'right-hand'])
+      expect(r.limbs.map((l) => [l.upper, l.middle, l.end].map((i) => r.nodes[i]!.label))).toContainEqual(names('L').slice(0, 3))
+      expect(r.forward.z).toBeCloseTo(1, 5)
+    })
+  }
+  it('does not mistake helper bones or fingers for hands', () => {
+    expect(readName('ik_hand_l').part).toBeUndefined()
+    expect(readName('mixamorig:LeftHandThumb1')).toMatchObject({ side: 'left', part: 'thumb', index: 1 })
+    expect(readName('mixamorig:LeftHandMiddle2').part).toBe('middle')
+    expect(readName('LeftForeArm').part).toBe('lowerArm')
+  })
+  it('maps the mannequin completely, including mirrored ears and fingers', () => {
+    expect(rig.limbs).toHaveLength(4)
+    expect([...rig.human.keys()].filter((k) => /thumb|index|middle|ring|little/.test(k))).toHaveLength(30)
+    expect(rig.mirror[node('LeftEar')]).toBe(node('RightEar'))
+    expect(rig.mirror[node('Head')]).toBe(node('Head'))
+    expect(customLimb(rig, node('Tail3'))).toMatchObject({ upper: node('Tail1'), middle: node('Tail2') })
+    expect(customLimb(rig, node('Hips'))).toBeUndefined()
+  })
+  it('refuses a model without bones, in plain words', () => {
+    expect(() => buildRig(new Group().add(new Mesh()))).toThrow(/no skeleton/)
+  })
+})
+
+describe('FBX bone copies', () => {
+  it('become one bone again without moving anything', () => {
+    const root = new Group()
+    const real = new Bone(); real.name = 'Hips'; real.position.set(0, 1, 0)
+    const copies = [new Bone(), new Bone()]
+    for (const c of copies) c.name = 'Hips'
+    const spine = new Bone(); spine.name = 'Spine'; spine.position.set(0, 0.2, 0)
+    root.add(real); real.add(copies[0]!); copies[0]!.add(copies[1]!); copies[1]!.add(spine)
+    const mesh = new SkinnedMesh(); mesh.bind(new Skeleton([copies[1]!, spine], [new Matrix4(), new Matrix4()])); root.add(mesh)
+    expect(mergeRepeatedBones(root)).toBe(2)
+    expect(mesh.skeleton.bones).toEqual([real, spine])
+    expect(real.children).toEqual([spine])
+    expect(worldPos(spine).y).toBeCloseTo(1.2, 9)
+  })
+})
+
+describe('poses', () => {
+  it('mirrors a pose, and twice gives the original', () => {
+    applyPose(rig, emptyClip('x'), 0)
+    reach(rig, limb('left-hand'), v(0.3, 1.6, 0.3))
+    turnInWorld(rig.nodes[node('Head')]!.object, new Quaternion().setFromAxisAngle(v(0, 1, 0), 0.5))
+    const at = end('left-hand')
+    mirrorPose(rig, 'swap')
+    expect(end('right-hand').distanceTo(v(-at.x, at.y, at.z))).toBeLessThan(1e-4)
+    mirrorPose(rig, 'swap')
+    expect(end('left-hand').distanceTo(at)).toBeLessThan(1e-4)
+    mirrorPose(rig, 'toRight')
+    expect(end('left-hand').distanceTo(at)).toBeLessThan(1e-4)
+    expect(end('right-hand').distanceTo(v(-at.x, at.y, at.z))).toBeLessThan(1e-4)
+  })
+  it('closes both fists toward the palm', () => {
+    applyPose(rig, emptyClip('x'), 0)
+    for (const side of ['left', 'right'] as const) {
+      const pose = handPose(rig, side, HAND_SHAPES.Fist!)
+      expect(pose.size).toBe(15)
+      for (const [i, q] of pose) rig.nodes[i]!.object.quaternion.copy(q)
+      rig.root.updateMatrixWorld(true)
+      const S = side === 'left' ? 'Left' : 'Right'
+      const tip = worldPos(rig.nodes[node(`${S}Middle3`)]!.object)
+      expect(tip.y).toBeLessThan(1.375)
+      expect(Math.abs(tip.x)).toBeLessThan(0.82)
+    }
+  })
+})
+
+describe('editing clips', () => {
+  const q = trackId('Head', 'q')
+  const turn = [0, 0.3, 0, Math.sqrt(1 - 0.09)]
+  it('starts a later first key from the resting pose', () => {
+    const c = writeKey(emptyClip('x'), q, 20, turn, [0, 0, 0, 1])
+    expect(c.tracks[q]!.map((k) => k.f)).toEqual([0, 20])
+  })
+  it('moves, copies, pastes and deletes keys within the clip', () => {
+    let c = writeKey(emptyClip('x', 30, 50), q, 20, turn, [0, 0, 0, 1])
+    const moved = moveKeys(c, new Set([keyName(q, 20)]), 100)
+    expect(moved.clip.tracks[q]!.map((k) => k.f)).toEqual([0, 50])
+    const pasted = pasteKeys(c, copyKeys(c, new Set([keyName(q, 0), keyName(q, 20)])), 15)
+    expect(pasted.clip.tracks[q]!.map((k) => k.f)).toEqual([0, 15, 20, 35])
+    c = deleteKeys(c, new Set([keyName(q, 0), keyName(q, 20)]))
+    expect(c.tracks[q]).toBeUndefined()
+  })
+  it('changes frame rate without changing timing', () => {
+    const c = setFps(pinHere(writeKey(emptyClip('x', 30, 60), q, 30, turn), 'left-foot', 15, 45), 60)
+    expect([c.length, c.tracks[q]![0]!.f, c.pins[0]!.start, c.pins[0]!.end]).toEqual([120, 60, 30, 90])
+  })
+  it('drops what no longer fits when shortened', () => {
+    const c = setLength(pinHere(writeKey(emptyClip('x'), q, 50, turn, [0, 0, 0, 1]), 'left-foot', 10, 55), 30)
+    expect(c.tracks[q]!.map((k) => k.f)).toEqual([0])
+    expect(c.pins[0]!.end).toBeNull()
+  })
+})
+
+describe('files', () => {
+  // GLTFExporter uses a browser class that Node does not have.
+  class Reader { result: unknown; onloadend?: () => void; async readAsArrayBuffer(b: Blob): Promise<void> { this.result = await b.arrayBuffer(); this.onloadend?.() } }
+  ;(globalThis as Record<string, unknown>).FileReader ??= Reader
+  const load = (data: ArrayBuffer) => new GLTFLoader().parseAsync(data, '')
+  const save = async (animations: ReturnType<typeof bakeForThree>[] = []): Promise<ArrayBuffer> =>
+    (await new GLTFExporter().parseAsync(rig.root, { binary: true, trs: true, animations })) as ArrayBuffer
+
+  it('writes the animation into the original file and changes nothing else', async () => {
+    const file = await save()
+    const gltf = await load(file)
+    rig = buildRig(gltf.scene)
+    const c = pinHere(pinHere(moving(), 'left-foot', 0, null), 'right-foot', 0, null)
+    const nodeOf = (o: Parameters<typeof gltf.parser.associations.get>[0]): number | undefined => gltf.parser.associations.get(o)?.nodes
+    const out = injectAnimations(file, [bakeForFile(rig, c, rig.limbs, nodeOf)])
+    const [a, b] = [readGlb(file), readGlb(out)]
+    expect(b.json.nodes).toEqual(a.json.nodes)
+    expect(Buffer.compare(Buffer.from(b.bin.slice(0, a.bin.length)), Buffer.from(a.bin))).toBe(0)
+
+    // Play it back the way any other program would.
+    const again = await load(out)
+    const { AnimationMixer } = await import('three')
+    const mixer = new AnimationMixer(again.scene)
+    mixer.clipAction(again.animations[0]!).play()
+    const foot = again.scene.getObjectByName('LeftFoot')!
+    again.scene.updateMatrixWorld(true)
+    const start = worldPos(foot)
+    let low = 1
+    for (let f = 0; f < 60; f++) {
+      mixer.setTime(f / 30)
+      again.scene.updateMatrixWorld(true)
+      expect(worldPos(foot).distanceTo(start)).toBeLessThan(5e-4)
+      low = Math.min(low, worldPos(again.scene.getObjectByName('Hips')!).y)
+    }
+    expect(low).toBeLessThan(0.63)
+  })
+  it('splits a matrix node before animating it', () => {
+    const m = new Bone(); m.position.set(1, 2, 3); m.quaternion.setFromAxisAngle(v(0, 1, 0), 2.5); m.scale.set(2, 2, 2); m.updateMatrix()
+    const file = writeGlb({ asset: { version: '2.0' }, nodes: [{ matrix: m.matrix.toArray() }] }, new Uint8Array(0))
+    const n = readGlb(injectAnimations(file, [{ name: 'a', times: new Float32Array([0]), channels: [{ node: 0, path: 'rotation', values: new Float32Array([0, 0, 0, 1]) }] }])).json.nodes![0]!
+    expect(n.matrix).toBeUndefined()
+    expect(n.translation).toEqual([1, 2, 3])
+    expect(new Quaternion(...(n.rotation as [number, number, number, number])).angleTo(m.quaternion)).toBeLessThan(1e-6)
+  })
+  it('brings an exported animation back in as an editable clip', async () => {
+    const c = moving()
+    const gltf = await load(await save([bakeForThree(rig, c, rig.limbs)]))
+    rig = buildRig(gltf.scene, gltf.animations)
+    const back = importClip(rig, gltf.animations[0]!)
+    expect(back.length).toBe(60)
+    applyPose(rig, back, 25)
+    expect(worldPos(rig.nodes[node('Hips')]!.object).y).toBeCloseTo(0.62, 3)
+  })
+  it('saves and opens a project with its model', () => {
+    const c = pinHere(moving(), 'left-foot', 5, 30)
+    const state = { clips: [c], active: c.id, ik: ['left-foot'], customTips: ['Tail3'] }
+    const data = new Uint8Array([1, 2, 3, 4]).buffer
+    const back = unpackProject(packProject(state, { name: 'cat.glb', data }))
+    expect(back.state).toEqual(state)
+    expect(new Uint8Array(back.model.data!)).toEqual(new Uint8Array([1, 2, 3, 4]))
+    expect(() => unpackProject(new Uint8Array([9, 9]))).toThrow(/not a Neko Animation project/)
+  })
+  it('ignores damaged keys and pins instead of breaking', () => {
+    const s = checkState({ clips: [{ length: 10, tracks: { 'A|q': [{ f: 1, v: [0, 0, 0] }, { f: 2, v: [0, 0, 0, 1], e: 'odd' }], 'A|zz': [{}] }, pins: [{ limb: 'x' }] }] })
+    expect(s.clips[0]!.tracks).toEqual({ 'A|q': [{ f: 2, v: [0, 0, 0, 1], e: 'auto' }] })
+    expect(s.clips[0]!.pins).toEqual([])
+    expect(() => checkState({})).toThrow(/no animation/)
+  })
+})

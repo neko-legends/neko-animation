@@ -1,0 +1,103 @@
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import type { Clip, Ease, Pin, Track } from './types'
+
+export interface ProjectState {
+  readonly clips: readonly Clip[]
+  readonly active: string
+  /** Limbs with IK switched on. */
+  readonly ik: readonly string[]
+  /** Bones turned into extra IK limbs. */
+  readonly customTips: readonly string[]
+}
+
+/** The model the animation belongs to. `data` is missing for the built-in mannequin. */
+export interface ModelFile {
+  readonly name: string
+  readonly data?: ArrayBuffer
+}
+
+const VERSION = 1
+
+/** One file with everything in it: the animation and the model. */
+export function packProject(state: ProjectState, model: ModelFile): Uint8Array {
+  const text = JSON.stringify({ format: 'neko-animation', version: VERSION, model: { name: model.name, builtIn: !model.data }, ...state })
+  return zipSync({
+    'project.json': [strToU8(text), { level: 6 }],
+    ...(model.data ? { 'model.bin': [new Uint8Array(model.data), { level: 0 }] } : {}),
+  })
+}
+
+export function unpackProject(file: Uint8Array): { state: ProjectState; model: ModelFile } {
+  let parts: Record<string, Uint8Array>
+  try {
+    parts = unzipSync(file)
+  } catch {
+    throw new Error('This is not a Neko Animation project, or the file is damaged.')
+  }
+  const text = parts['project.json']
+  if (!text) throw new Error('This is not a Neko Animation project.')
+  const raw = JSON.parse(strFromU8(text)) as Record<string, unknown>
+  if (raw.format !== 'neko-animation') throw new Error('This is not a Neko Animation project.')
+  if (typeof raw.version !== 'number' || raw.version > VERSION) throw new Error('This project was made with a newer Neko Animation. Please update the app.')
+  const model = raw.model as { name?: unknown; builtIn?: unknown } | undefined
+  const data = parts['model.bin']
+  if (!data && !model?.builtIn) throw new Error('The model is missing from this project file.')
+  return {
+    state: checkState(raw),
+    model: { name: String(model?.name ?? 'model.glb'), ...(data ? { data: data.slice().buffer } : {}) },
+  }
+}
+
+const num = (v: unknown, or: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : or)
+const EASES: readonly Ease[] = ['auto', 'linear', 'smooth', 'hold']
+
+/** Reads saved state carefully: a hand-edited or damaged file must not break the editor. */
+export function checkState(raw: Record<string, unknown>): ProjectState {
+  const clips = (Array.isArray(raw.clips) ? raw.clips : []).map((c, i) => checkClip(c as Record<string, unknown>, i))
+  if (!clips.length) throw new Error('This project has no animation in it.')
+  const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+  return {
+    clips,
+    active: clips.some((c) => c.id === raw.active) ? String(raw.active) : clips[0]!.id,
+    ik: strings(raw.ik),
+    customTips: strings(raw.customTips),
+  }
+}
+
+function checkClip(c: Record<string, unknown>, n: number): Clip {
+  const length = Math.max(1, Math.round(num(c.length, 60)))
+  const tracks: Record<string, Track> = {}
+  for (const [id, keys] of Object.entries((c.tracks ?? {}) as Record<string, unknown>)) {
+    const size = { q: 4, p: 3, s: 3, w: 1 }[id.slice(id.lastIndexOf('|') + 1)]
+    if (!size || !Array.isArray(keys)) continue
+    const seen = new Set<number>()
+    const good = (keys as Record<string, unknown>[])
+      .filter((k) => Number.isInteger(k.f) && (k.f as number) >= 0 && (k.f as number) <= length && Array.isArray(k.v) && k.v.length === size && k.v.every((x) => Number.isFinite(x)))
+      .map((k) => ({ f: k.f as number, v: k.v as number[], e: EASES.includes(k.e as Ease) ? (k.e as Ease) : ('auto' as const) }))
+      .sort((a, b) => a.f - b.f)
+      .filter((k) => !seen.has(k.f) && seen.add(k.f))
+    if (good.length) tracks[id] = good
+  }
+  const vec = (v: unknown, size: number): boolean => Array.isArray(v) && v.length === size && v.every((x) => Number.isFinite(x))
+  const pins = (Array.isArray(c.pins) ? (c.pins as Record<string, unknown>[]) : [])
+    .filter((p) => typeof p.limb === 'string' && Number.isFinite(p.start) && vec(p.pos, 3) && vec(p.rot, 4))
+    .map((p, i): Pin => ({
+      id: typeof p.id === 'string' ? p.id : `pin-${n}-${i}`,
+      limb: p.limb as string,
+      start: p.start as number,
+      end: Number.isFinite(p.end) ? (p.end as number) : null,
+      pos: p.pos as unknown as Pin['pos'],
+      rot: p.rot as unknown as Pin['rot'],
+      lockRot: p.lockRot !== false,
+      ease: Math.max(0, num(p.ease, 0)),
+    }))
+  return {
+    id: typeof c.id === 'string' ? c.id : `clip-${n}`,
+    name: typeof c.name === 'string' ? c.name : `Animation ${n + 1}`,
+    fps: Math.min(240, Math.max(1, Math.round(num(c.fps, 30)))),
+    length,
+    loop: c.loop !== false,
+    tracks,
+    pins,
+  }
+}

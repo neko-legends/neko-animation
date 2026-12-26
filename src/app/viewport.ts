@@ -1,0 +1,522 @@
+import {
+  AmbientLight, Box3, Color, DirectionalLight, GridHelper, HemisphereLight, Mesh, MeshBasicMaterial, Object3D, PCFShadowMap, PerspectiveCamera, Plane,
+  PlaneGeometry, Quaternion, Raycaster, Scene, ShadowMaterial, SkinnedMesh, Vector2, Vector3, WebGLRenderer, type Material,
+} from 'three'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
+import { clone as cloneRig } from 'three/examples/jsm/utils/SkeletonUtils.js'
+import { keyFrames } from '../core/clip'
+import { setWorldRot, worldPos, worldRot } from '../core/ik'
+import { applyPose } from '../core/pose'
+import type { Limb, Rig } from '../core/rig'
+import { css, fitCanvas, h } from './dom'
+import type { Editor } from './editor'
+
+const HANDLE = 13
+const JOINT = 9
+
+type Grab =
+  | { kind: 'tip'; limb: Limb; plane: Plane; offset: Vector3; angle: Quaternion }
+  | { kind: 'swivel'; limb: Limb }
+
+export class Viewport {
+  readonly renderer: WebGLRenderer
+  private readonly scene = new Scene()
+  private readonly camera = new PerspectiveCamera(35, 1, 0.01, 100)
+  private readonly orbit: OrbitControls
+  private readonly gizmo: TransformControls
+  private readonly proxy = new Object3D()
+  private readonly sun = new DirectionalLight(0xffffff, 2.2)
+  private readonly floor = new Mesh(new PlaneGeometry(1, 1), new ShadowMaterial({ opacity: 0.28 }))
+  private grid = new GridHelper(1, 1)
+  private readonly overlay = h('canvas', { class: 'overlay' })
+  private readonly canvas = h('canvas', { class: 'view3d' })
+  private readonly ray = new Raycaster()
+  private shown: Object3D | undefined
+  private ghosts: { root: Object3D; nodes: Object3D[]; frame: number }[] = []
+  private trail: Vector3[] = []
+  private hover = -1
+  private press: { x: number; y: number; grab?: Grab; moved: boolean } | undefined
+  private stale = true
+  private gizmoBusy = false
+  private bodyOf: Rig | undefined
+  private body = new Set<number>()
+
+  constructor(private readonly box: HTMLElement, private readonly ed: Editor) {
+    this.renderer = new WebGLRenderer({ canvas: this.canvas, antialias: true, preserveDrawingBuffer: true })
+    this.renderer.shadowMap.enabled = true
+    this.renderer.shadowMap.type = PCFShadowMap
+    box.append(this.canvas, this.overlay)
+    this.scene.add(new HemisphereLight(0xffffff, 0x8f88a8, 1.5), new AmbientLight(0xffffff, 0.35), this.sun, this.sun.target, this.floor, this.proxy)
+    this.sun.castShadow = true
+    this.sun.shadow.mapSize.set(2048, 2048)
+    this.sun.shadow.radius = 4
+    this.floor.rotation.x = -Math.PI / 2
+    this.floor.receiveShadow = true
+    this.orbit = new OrbitControls(this.camera, this.canvas)
+    this.orbit.addEventListener('change', () => { this.stale = true })
+    this.gizmo = new TransformControls(this.camera, this.canvas)
+    this.gizmo.size = 0.75
+    this.scene.add(this.gizmo.getHelper())
+    this.gizmo.addEventListener('change', () => { this.stale = true })
+    this.gizmo.addEventListener('dragging-changed', (e) => {
+      this.gizmoBusy = e.value === true
+      this.orbit.enabled = !this.gizmoBusy
+      if (this.gizmoBusy) {
+        ed.setPlaying(false)
+        ed.beginDrag(ed.tool === 'move' ? 'Move' : 'Rotate')
+      } else {
+        ed.endDrag()
+        this.syncGizmo()
+      }
+    })
+    this.gizmo.addEventListener('objectChange', () => this.fromGizmo())
+    this.canvas.addEventListener('pointerdown', (e) => this.down(e), { capture: true })
+    this.canvas.addEventListener('pointermove', (e) => this.move(e))
+    this.canvas.addEventListener('pointerup', (e) => this.up(e))
+    this.canvas.addEventListener('pointercancel', (e) => this.up(e))
+    this.canvas.addEventListener('pointerleave', () => { this.hover = -1; this.stale = true })
+    new ResizeObserver(() => this.resize()).observe(box)
+    ed.on((e) => {
+      if (e === 'model') this.showModel()
+      if (e === 'model' || e === 'doc' || e === 'frame') ed.refresh()
+      if (e === 'model' || e === 'doc' || e === 'view' || e === 'select') this.updateTrail()
+      if (!ed.playing || e === 'view') this.updateGhosts()
+      this.syncGizmo()
+      this.stale = true
+    })
+    this.applyTheme()
+    this.showModel()
+    ed.refresh()
+    this.resize()
+  }
+
+  applyTheme(): void {
+    this.scene.background = new Color(css('--view') || '#1b1824')
+    this.makeGrid()
+    this.stale = true
+  }
+  private makeGrid(): void {
+    this.scene.remove(this.grid)
+    this.grid.geometry.dispose()
+    ;(this.grid.material as Material).dispose()
+    // Squares of 10 cm, 1 m, 10 m… whichever suits the model's own units.
+    const unit = 10 ** Math.round(Math.log10(this.ed.rig.height / 6))
+    this.grid = new GridHelper(unit * 40, 40, new Color(css('--grid-strong') || '#4a4460'), new Color(css('--grid') || '#2c2838'))
+    this.scene.add(this.grid)
+  }
+
+  private showModel(): void {
+    const { rig } = this.ed
+    if (this.shown) this.scene.remove(this.shown)
+    this.shown = rig.root
+    this.scene.add(rig.root)
+    rig.root.traverse((o) => {
+      const m = o as Mesh
+      if (!m.isMesh) return
+      m.frustumCulled = false
+      m.castShadow = true
+      m.receiveShadow = true
+    })
+    this.clearGhosts()
+    const s = rig.height
+    this.floor.scale.setScalar(s * 12)
+    this.sun.position.set(s * 0.9, s * 1.9, s * 1.3)
+    this.sun.target.position.set(0, s * 0.4, 0)
+    const c = this.sun.shadow.camera
+    Object.assign(c, { left: -s * 1.4, right: s * 1.4, top: s * 1.4, bottom: -s * 1.4, near: s * 0.1, far: s * 6 })
+    c.updateProjectionMatrix()
+    this.sun.shadow.normalBias = s * 0.006
+    this.makeGrid()
+    this.look('three-quarter')
+  }
+
+  look(from: 'front' | 'back' | 'left' | 'right' | 'top' | 'three-quarter' | 'keep'): void {
+    const { rig } = this.ed
+    const box = new Box3()
+    for (const n of rig.nodes) box.expandByPoint(worldPos(n.object))
+    const center = box.getCenter(new Vector3())
+    const size = Math.max(rig.height, box.getSize(new Vector3()).length() * 0.7)
+    const [f, l, u] = [rig.forward, rig.leftward, new Vector3(0, 1, 0)]
+    const dir =
+      from === 'keep' ? this.camera.position.clone().sub(this.orbit.target)
+      : from === 'front' ? f.clone() : from === 'back' ? f.clone().negate()
+      : from === 'left' ? l.clone() : from === 'right' ? l.clone().negate()
+      : from === 'top' ? u.clone().addScaledVector(f, 0.001)
+      : f.clone().addScaledVector(l, 0.55).addScaledVector(u, 0.25)
+    this.camera.near = size / 200
+    this.camera.far = size * 60
+    this.orbit.minDistance = size * 0.05
+    this.orbit.maxDistance = size * 20
+    this.orbit.target.copy(center)
+    this.camera.position.copy(center).addScaledVector(dir.normalize(), size * 2.05)
+    this.camera.updateProjectionMatrix()
+    this.orbit.update()
+    this.stale = true
+  }
+
+  private resize(): void {
+    const { clientWidth: w, clientHeight: ht } = this.box
+    if (!w || !ht) return
+    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1))
+    this.renderer.setSize(w, ht)
+    this.camera.aspect = w / ht
+    this.camera.updateProjectionMatrix()
+    this.stale = true
+    this.frame()
+  }
+
+  /** Draws only when something changed, so an idle editor does not keep the GPU busy. */
+  frame(): void {
+    if (!this.stale) return
+    this.stale = false
+    for (const m of this.ed.rig.meshes) m.visible = this.ed.view.mesh
+    this.renderer.render(this.scene, this.camera)
+    this.drawOverlay()
+  }
+  redraw(): void { this.stale = true }
+
+  // ---------- gizmo ----------
+
+  private syncGizmo(): void {
+    const { ed } = this
+    if (this.gizmoBusy) return
+    if (ed.selected < 0 || ed.playing || !ed.view.bones) {
+      this.gizmo.detach()
+      return
+    }
+    const o = ed.rig.nodes[ed.selected]!.object
+    const mode = ed.tool === 'move' && ed.movable(ed.selected) ? 'translate' : 'rotate'
+    this.proxy.position.copy(worldPos(o))
+    this.proxy.quaternion.copy(worldRot(o))
+    this.proxy.updateMatrixWorld(true)
+    this.gizmo.setMode(mode)
+    this.gizmo.setSpace(mode === 'translate' ? 'world' : 'local')
+    this.gizmo.attach(this.proxy)
+  }
+  private fromGizmo(): void {
+    const { ed } = this
+    if (!this.gizmoBusy || ed.selected < 0) return
+    const o = ed.rig.nodes[ed.selected]!.object
+    if (this.gizmo.mode === 'rotate') {
+      setWorldRot(o, this.proxy.quaternion)
+      ed.commitRotation(ed.selected)
+      return
+    }
+    const limb = ed.tipLimb(ed.selected)
+    if (limb) {
+      ed.moveTip(limb, this.proxy.position.clone(), worldRot(o))
+      return
+    }
+    o.position.copy(o.parent ? o.parent.worldToLocal(this.proxy.position.clone()) : this.proxy.position)
+    o.updateMatrixWorld(true)
+    ed.commitMove(ed.selected)
+  }
+
+  // ---------- pointer ----------
+
+  private toScreen(p: Vector3): { x: number; y: number; front: boolean } {
+    const q = p.clone().project(this.camera)
+    return { x: ((q.x + 1) / 2) * this.box.clientWidth, y: ((1 - q.y) / 2) * this.box.clientHeight, front: q.z < 1 }
+  }
+  private joints(): { i: number; x: number; y: number; tip?: Limb; small: boolean }[] {
+    const { ed } = this
+    const at = ed.rig.nodes.map((n) => this.toScreen(worldPos(n.object)))
+    return at.flatMap((p, i) => {
+      if (!p.front) return []
+      const tip = ed.tipLimb(i)
+      const parent = at[ed.rig.nodes[i]!.parent]
+      // Fingers crowd together when seen from afar; they appear as you zoom in.
+      const small = !tip && parent !== undefined && Math.hypot(p.x - parent.x, p.y - parent.y) < 9
+      return [{ i, x: p.x, y: p.y, small, ...(tip ? { tip } : {}) }]
+    })
+  }
+  /** Hair, cloth and accessory bones of a character whose body bones are known. */
+  private minor(i: number): boolean {
+    const { rig } = this.ed
+    if (this.bodyOf !== rig) {
+      this.bodyOf = rig
+      this.body = new Set(rig.human.values())
+    }
+    return this.body.size >= 10 && !this.body.has(i)
+  }
+  private hit(x: number, y: number): number {
+    if (!this.ed.view.bones) return -1
+    let best = -1
+    let near = Infinity
+    for (const j of this.joints()) {
+      if (j.small) continue
+      const d = Math.hypot(j.x - x, j.y - y)
+      const reachPx = j.tip ? HANDLE : JOINT
+      // Hands and feet win over other joints, and body joints over hair and cloth.
+      const cost = d - (j.tip ? 6 : 0) + (this.minor(j.i) ? 4 : 0)
+      if (d <= reachPx && cost < near) {
+        near = cost
+        best = j.i
+      }
+    }
+    return best
+  }
+  private aim(e: PointerEvent): { x: number; y: number } {
+    const r = this.canvas.getBoundingClientRect()
+    const [x, y] = [e.clientX - r.left, e.clientY - r.top]
+    this.ray.setFromCamera(new Vector2((x / r.width) * 2 - 1, 1 - (y / r.height) * 2), this.camera)
+    return { x, y }
+  }
+
+  private down(e: PointerEvent): void {
+    if (e.button !== 0) return
+    const { ed } = this
+    const { x, y } = this.aim(e)
+    this.press = { x, y, moved: false }
+    if (this.gizmo.dragging || this.gizmo.axis) {
+      delete this.press
+      return
+    }
+    const i = this.hit(x, y)
+    if (i < 0) return
+    const limb = ed.tipLimb(i)
+    if (limb && ed.movable(i)) {
+      const at = worldPos(ed.rig.nodes[i]!.object)
+      const plane = new Plane().setFromNormalAndCoplanarPoint(this.camera.getWorldDirection(new Vector3()), at)
+      const hit = this.ray.ray.intersectPlane(plane, new Vector3()) ?? at
+      this.press.grab = { kind: 'tip', limb, plane, offset: at.sub(hit), angle: worldRot(ed.rig.nodes[i]!.object) }
+    } else {
+      const bent = ed.limbs.find((l) => l.middle === i && (ed.ikOn(l.id) || ed.pinOf(l.id)))
+      if (bent) this.press.grab = { kind: 'swivel', limb: bent }
+    }
+    if (this.press.grab) {
+      // Taken by the handle: neither the camera nor the gizmo should also react.
+      this.orbit.enabled = false
+      this.canvas.setPointerCapture(e.pointerId)
+      e.stopImmediatePropagation()
+    }
+  }
+  private move(e: PointerEvent): void {
+    const { x, y } = this.aim(e)
+    const p = this.press
+    if (!p) {
+      const i = this.gizmo.axis ? -1 : this.hit(x, y)
+      if (i !== this.hover) {
+        this.hover = i
+        this.canvas.style.cursor = i >= 0 ? 'pointer' : ''
+        this.stale = true
+      }
+      return
+    }
+    if (!p.moved && Math.hypot(x - p.x, y - p.y) < 4) return
+    const { ed } = this
+    if (!p.moved) {
+      p.moved = true
+      if (p.grab) {
+        ed.select(p.grab.kind === 'tip' ? p.grab.limb.end : p.grab.limb.middle)
+        ed.setPlaying(false)
+        ed.beginDrag(p.grab.kind === 'tip' ? `Move ${p.grab.limb.label.toLowerCase()}` : 'Swing joint')
+      }
+    }
+    if (p.grab?.kind === 'tip') {
+      const hit = this.ray.ray.intersectPlane(p.grab.plane, new Vector3())
+      if (hit) ed.moveTip(p.grab.limb, hit.add(p.grab.offset), p.grab.angle)
+    } else if (p.grab) this.dragSwivel(p.grab.limb, x, y)
+  }
+  /** Finds the nearby swing angle that brings the knee or elbow closest to the pointer. */
+  private dragSwivel(limb: Limb, x: number, y: number): void {
+    const { ed } = this
+    const a = worldPos(ed.rig.nodes[limb.upper]!.object)
+    const axis = worldPos(ed.rig.nodes[limb.end]!.object).sub(a)
+    if (axis.length() < 1e-9) return
+    axis.normalize()
+    const arm = worldPos(ed.rig.nodes[limb.middle]!.object).sub(a)
+    let best = 0
+    let near = Infinity
+    for (let d = -20; d <= 20; d++) {
+      const t = (d * Math.PI) / 180
+      const s = this.toScreen(arm.clone().applyAxisAngle(axis, t).add(a))
+      const cost = Math.hypot(s.x - x, s.y - y) + Math.abs(d) * 0.02
+      if (cost < near) {
+        near = cost
+        best = t
+      }
+    }
+    if (best) ed.swivelLimb(limb, best)
+  }
+  private up(e: PointerEvent): void {
+    const p = this.press
+    this.press = undefined
+    if (!this.gizmoBusy) this.orbit.enabled = true
+    if (p?.grab && this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId)
+    if (!p) return
+    if (p.moved) {
+      if (p.grab) this.ed.endDrag()
+      return
+    }
+    if (e.type === 'pointercancel') return
+    const { x, y } = this.aim(e)
+    const i = this.hit(x, y)
+    this.ed.select(i >= 0 ? i : this.pickMesh())
+  }
+  /** Clicking the body selects the bone that moves that spot the most. */
+  private pickMesh(): number {
+    const { rig } = this.ed
+    if (!this.ed.view.mesh || !this.ed.view.bones) return -1
+    for (const m of rig.meshes) m.boundingSphere = null
+    const hit = this.ray.intersectObjects(rig.meshes as SkinnedMesh[], false)[0]
+    if (!hit?.face) return -1
+    const mesh = hit.object as SkinnedMesh
+    const [index, weight] = [mesh.geometry.getAttribute('skinIndex'), mesh.geometry.getAttribute('skinWeight')]
+    if (!index || !weight) return -1
+    const total = new Map<number, number>()
+    for (const v of [hit.face.a, hit.face.b, hit.face.c]) for (let k = 0; k < 4; k++) total.set(index.getComponent(v, k), (total.get(index.getComponent(v, k)) ?? 0) + weight.getComponent(v, k))
+    const bone = mesh.skeleton.bones[[...total].sort((a, b) => b[1] - a[1])[0]![0]]
+    return bone ? (rig.byObject.get(bone) ?? -1) : -1
+  }
+
+  // ---------- ghosts and trail ----------
+
+  private clearGhosts(): void {
+    for (const g of this.ghosts) this.scene.remove(g.root)
+    this.ghosts = []
+  }
+  private updateGhosts(): void {
+    const { ed } = this
+    if (!ed.view.ghosts || ed.playing) {
+      for (const g of this.ghosts) g.root.visible = false
+      return
+    }
+    if (!this.ghosts.length) {
+      for (const color of ['#ff7a9c', '#4fd1c5']) {
+        const root = cloneRig(ed.rig.root)
+        const material = new MeshBasicMaterial({ color, transparent: true, opacity: 0.22, depthWrite: false, polygonOffset: true, polygonOffsetFactor: 6, polygonOffsetUnits: 6 })
+        const [from, to]: [Object3D[], Object3D[]] = [[], []]
+        ed.rig.root.traverse((o) => from.push(o))
+        root.traverse((o) => {
+          to.push(o)
+          const m = o as Mesh
+          if (!m.isMesh) return
+          m.material = material
+          m.castShadow = false
+          m.receiveShadow = false
+        })
+        this.ghosts.push({ root, frame: -1, nodes: ed.rig.nodes.map((n) => to[from.indexOf(n.object)]!) })
+        this.scene.add(root)
+      }
+    }
+    const frames = keyFrames(ed.clip)
+    const f = ed.wholeFrame
+    const targets = [frames.findLast((k) => k <= f - 3), frames.find((k) => k >= f + 3)]
+    this.ghosts.forEach((g, k) => {
+      const t = targets[k]
+      g.root.visible = t !== undefined
+      if (t === undefined) return
+      applyPose(ed.rig, ed.clip, t, { limbs: ed.limbs })
+      ed.rig.nodes.forEach((n, i) => {
+        g.nodes[i]!.position.copy(n.object.position)
+        g.nodes[i]!.quaternion.copy(n.object.quaternion)
+        g.nodes[i]!.scale.copy(n.object.scale)
+      })
+      g.root.updateMatrixWorld(true)
+    })
+    ed.refresh()
+  }
+  private updateTrail(): void {
+    const { ed } = this
+    this.trail = []
+    const i = ed.selected >= 0 ? ed.selected : (ed.rig.human.get('center:hips') ?? -1)
+    if (!ed.view.trail || i < 0 || ed.playing) return
+    const step = Math.max(1, Math.ceil(ed.clip.length / 400))
+    for (let f = 0; f <= ed.clip.length; f += step) {
+      applyPose(ed.rig, ed.clip, f, { limbs: ed.limbs })
+      this.trail.push(worldPos(ed.rig.nodes[i]!.object))
+    }
+    ed.refresh()
+  }
+
+  // ---------- overlay ----------
+
+  private drawOverlay(): void {
+    const { ed } = this
+    const ctx = fitCanvas(this.overlay, this.box.clientWidth, this.box.clientHeight)
+    const colors = { left: css('--left'), right: css('--right'), center: css('--bone'), accent: css('--accent'), bad: css('--bad'), dark: css('--bg') }
+    if (this.trail.length > 1) {
+      ctx.strokeStyle = colors.accent
+      ctx.lineWidth = 1.5
+      ctx.globalAlpha = 0.8
+      ctx.beginPath()
+      const pts = this.trail.map((p) => this.toScreen(p))
+      pts.forEach((p, k) => (k ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)))
+      ctx.stroke()
+      ctx.fillStyle = colors.accent
+      for (const p of pts) ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3)
+      ctx.globalAlpha = 1
+    }
+    if (!ed.view.bones) return
+    const joints = this.joints()
+    const byIndex = new Map(joints.map((j) => [j.i, j]))
+    ctx.lineCap = 'round'
+    const quiet = ed.playing ? 0.35 : 0.75
+    for (const j of joints) {
+      const parent = byIndex.get(ed.rig.nodes[j.i]!.parent)
+      if (!parent) continue
+      ctx.globalAlpha = quiet * (this.minor(j.i) ? 0.25 : 0.6)
+      ctx.strokeStyle = ed.selected === parent.i ? colors.accent : colors.center
+      ctx.lineWidth = ed.selected === parent.i ? 3 : 1.5
+      ctx.beginPath()
+      ctx.moveTo(parent.x, parent.y)
+      ctx.lineTo(j.x, j.y)
+      ctx.stroke()
+    }
+    for (const j of joints) {
+      if (j.small || j.tip) continue
+      const minor = this.minor(j.i)
+      ctx.globalAlpha = minor && j.i !== ed.selected && j.i !== this.hover ? quiet * 0.55 : quiet
+      ctx.beginPath()
+      ctx.arc(j.x, j.y, j.i === ed.selected || j.i === this.hover ? 5 : minor ? 1.8 : 3.2, 0, Math.PI * 2)
+      ctx.fillStyle = j.i === ed.selected ? colors.accent : colors.center
+      ctx.fill()
+      ctx.lineWidth = 1
+      ctx.strokeStyle = colors.dark
+      ctx.stroke()
+    }
+    for (const j of joints) {
+      if (!j.tip) continue
+      const pinned = ed.pinOf(j.tip.id) !== undefined
+      const ik = ed.ikOn(j.tip.id)
+      const color = ed.missed.includes(j.tip.id) ? colors.bad : j.tip.side === 'right' ? colors.right : j.tip.side === 'left' ? colors.left : colors.accent
+      const s = j.i === ed.selected || j.i === this.hover ? 9 : 7.5
+      ctx.globalAlpha = ed.playing ? 0.6 : 1
+      ctx.lineWidth = j.i === ed.selected ? 3 : 2
+      ctx.strokeStyle = j.i === ed.selected ? colors.accent : color
+      ctx.fillStyle = pinned ? color : `color-mix(in srgb, ${colors.dark} 65%, transparent)`
+      ctx.beginPath()
+      if (ik || pinned) ctx.roundRect(j.x - s, j.y - s, s * 2, s * 2, 4)
+      else ctx.arc(j.x, j.y, 5, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+      if (pinned) {
+        ctx.fillStyle = colors.dark
+        ctx.save()
+        ctx.translate(j.x - 6, j.y - 6)
+        ctx.scale(0.5, 0.5)
+        ctx.fill(PIN)
+        ctx.restore()
+      }
+    }
+    ctx.globalAlpha = 1
+    const h = byIndex.get(this.hover)
+    if (h) {
+      const text = h.tip?.label ?? ed.rig.nodes[h.i]!.label
+      ctx.font = '12px system-ui, sans-serif'
+      const w = ctx.measureText(text).width + 12
+      ctx.fillStyle = css('--panel')
+      ctx.beginPath()
+      ctx.roundRect(h.x + 14, h.y - 11, w, 22, 5)
+      ctx.fill()
+      ctx.fillStyle = css('--text')
+      ctx.textBaseline = 'middle'
+      ctx.fillText(text, h.x + 20, h.y + 0.5)
+    }
+  }
+}
+
+const PIN = new Path2D('M8 3h8v2l-1 1v5l3 3v2h-5v5l-1 1-1-1v-5H6v-2l3-3V6L8 5z')
+

@@ -1,0 +1,251 @@
+import '../style.css'
+import { checkState } from '../core/project'
+import { css, download, h, icon, toast } from './dom'
+import { Editor } from './editor'
+import { extension, MODEL_TYPES } from './load'
+import { leftPanel, rightPanel, transport } from './panels'
+import { forget, keepModel, keepState, lastSession } from './store'
+import { Timeline } from './timeline'
+import { Viewport } from './viewport'
+
+interface Desktop { theme(): Promise<Record<string, string> | null>; onTheme(fn: () => void): void }
+const desktop = (window as unknown as { nekoDesktop?: Desktop }).nekoDesktop
+const $ = (id: string): HTMLElement => document.getElementById(id)!
+
+const ed = new Editor()
+const view = new Viewport($('view'), ed)
+const timeline = new Timeline($('timeline'), ed)
+
+// ---------- files ----------
+
+function baseName(): string { return ed.model.file.name.replace(/\.[^.]+$/, '') }
+const say = (e: unknown): void => toast(e instanceof Error ? e.message : String(e), true)
+/** Opening something else replaces the work on screen, so ask first if it was never saved to a file. */
+const mayReplace = (): boolean => !ed.dirty || window.confirm('Your animation has changes that are not saved to a file. Open something else anyway?')
+
+async function openFile(file: File): Promise<void> {
+  if (!mayReplace()) return
+  document.body.classList.add('busy')
+  try {
+    const data = await file.arrayBuffer()
+    if (extension(file.name) === 'nekoanim') await ed.openProject(new Uint8Array(data), view.renderer)
+    else await ed.openModel(file.name, data, view.renderer)
+    const n = ed.limbs.length
+    toast(`${file.name}: ${ed.rig.nodes.length} bones, ${n === 4 ? 'both hands and both feet found' : n ? `${n} hands and feet found` : 'no hands or feet found by name'}.`)
+  } catch (e) {
+    say(e)
+  } finally {
+    document.body.classList.remove('busy')
+  }
+}
+function saveProject(): void {
+  download(ed.saveProject() as Uint8Array<ArrayBuffer>, `${baseName()}.nekoanim`)
+  ed.markSaved()
+}
+async function exportModel(all: boolean): Promise<void> {
+  try {
+    const { data, ext } = await ed.exportModel(all)
+    download(data, `${baseName()}-${all ? 'animated' : ed.clip.name.replace(/[^\w-]+/g, '-').toLowerCase()}.${ext}`)
+    toast(`Exported ${all && ed.clips.length > 1 ? `${ed.clips.length} animations` : 'the animation'} with the model as .${ext}`)
+  } catch (e) {
+    say(e)
+  }
+}
+
+function topBar(): void {
+  const pick = h('input', { type: 'file', id: 'file', hidden: true, accept: [...MODEL_TYPES, 'nekoanim'].map((x) => `.${x}`).join(','), onchange: () => {
+    const f = pick.files?.[0]
+    pick.value = ''
+    if (f) void openFile(f)
+  } })
+  const clips = h('select', { 'aria-label': 'Animation', title: 'Animation', onchange: () => ed.openClip(clips.value) })
+  const name = h('input', { type: 'text', 'aria-label': 'Animation name', title: 'Rename this animation', onchange: () => ed.setClip({ ...ed.clip, name: name.value.trim() || 'Animation' }, 'Rename') })
+  name.addEventListener('keydown', (e) => { if (e.key === 'Enter') name.blur() })
+  const b = (label: string, title: string, fn: () => void, cls = ''): HTMLButtonElement => h('button', { type: 'button', title, class: cls, onclick: fn }, label)
+  const undo = h('button', { type: 'button', onclick: () => ed.undo() }, icon('undo'))
+  const redo = h('button', { type: 'button', onclick: () => ed.redo() }, icon('redo'))
+  $('top').append(
+    h('strong', { class: 'brand' }, 'Neko Animation'), pick,
+    h('div', { class: 'group' }, b('Open', 'Open a model or a project (Ctrl+O). You can also drop a file anywhere.', () => pick.click()), b('Mannequin', 'Start with the built-in character', () => { if (mayReplace()) ed.useMannequin() }), b('Save', 'Save the animation and model as one project file (Ctrl+S)', saveProject)),
+    h('div', { class: 'group' }, undo, redo),
+    h('div', { class: 'group' }, clips, name, b('New', 'New empty animation', () => ed.newClip(false)), b('Duplicate', 'Copy this animation', () => ed.newClip(true)), b('Delete', 'Delete this animation', () => ed.deleteClip())),
+    h('div', { class: 'space' }),
+    b('Help', 'Shortcuts and tips (?)', () => ($('help') as HTMLDialogElement).showModal()),
+    h('div', { class: 'group' }, b('Export', 'Export the model with every animation', () => void exportModel(true), 'primary'), b('This one only', 'Export the model with only the animation you are looking at', () => void exportModel(false))),
+  )
+  const run = (): void => {
+    if (document.activeElement !== name) name.value = ed.clip.name
+    clips.replaceChildren(...ed.clips.map((c) => h('option', { value: c.id, selected: c.id === ed.clip.id }, c.name)))
+    for (const [el, label, word] of [[undo, ed.canUndo, 'Undo'], [redo, ed.canRedo, 'Redo']] as const) {
+      el.disabled = !label
+      el.title = label ? `${word}: ${label}` : word
+      el.setAttribute('aria-label', el.title)
+    }
+    document.title = `${ed.dirty ? '• ' : ''}${baseName()} – Neko Animation`
+  }
+  ed.on((e) => { if (e === 'doc' || e === 'model' || e === 'saved') run() })
+  run()
+}
+
+function viewBar(): void {
+  const bar = h('div', { class: 'viewbar' })
+  const looks = [['Front', 'front', '1'], ['Side', 'left', '3'], ['Back', 'back', '4'], ['Top', 'top', '7'], ['Fit', 'keep', 'F']] as const
+  for (const [label, from, key] of looks) bar.append(h('button', { type: 'button', title: `${label} (${key})`, onclick: () => view.look(from) }, label))
+  bar.append(h('span', { class: 'gap' }))
+  for (const [label, key, title] of [['Bones', 'bones', 'Show bones and handles (B)'], ['Body', 'mesh', 'Show the model itself'], ['Ghosts', 'ghosts', 'See the previous key (pink) and next key (green) behind the pose (G)'], ['Trail', 'trail', 'Draw the path of the selected bone (T)']] as const) {
+    const el = h('button', { type: 'button', class: 'toggle', title, onclick: () => ed.setView({ [key]: !ed.view[key] }) }, label)
+    const run = (): void => el.setAttribute('aria-pressed', String(ed.view[key]))
+    ed.on(run)
+    run()
+    bar.append(el)
+  }
+  $('view').append(bar)
+}
+
+function helpDialog(): void {
+  const keys: [string, string][] = [
+    ['Space', 'Play or pause'], ['← →', 'One frame back or forward (Shift: ten)'], [', .', 'Previous or next key'], ['Home End', 'First or last frame'],
+    ['K', 'Save the whole pose (Shift+K: only the selected bone)'], ['W E', 'Move or rotate'], ['I', 'IK on or off for the selected limb'], ['P', 'Pin or let go of the selected hand or foot'],
+    ['Del', 'Delete the selected keys'], ['Ctrl+C Ctrl+V', 'Copy and paste keys, or the whole pose if no keys are selected'], ['Ctrl+Z Ctrl+Shift+Z', 'Undo and redo'],
+    ['B G T', 'Bones, ghosts, trail'], ['1 3 4 7 F', 'Front, side, back, top, fit'], ['Ctrl+wheel', 'Zoom the timeline'],
+  ]
+  const d = h('dialog', { id: 'help' },
+    h('header', {}, h('h1', {}, 'How it works'), h('button', { type: 'button', 'aria-label': 'Close', onclick: () => d.close() }, icon('close'))),
+    h('ol', {},
+      h('li', {}, 'Go to a frame on the timeline and pose the character. Each change is saved there as a key.'),
+      h('li', {}, 'Drag a square handle to move a hand or foot. With ', h('b', {}, 'IK'), ' on, the whole arm or leg follows. Drag a knee or elbow to swing it.'),
+      h('li', {}, h('b', {}, 'Pin'), ' a foot and it stays exactly there while you move the body. Go to a later frame and press Pin again to let go. Drag the ends of the bar in the timeline to change when.'),
+      h('li', {}, 'Export gives you the model with its animations, for Unity, Unreal, Godot, Blender or the web.')),
+    h('table', {}, ...keys.map(([k, t]) => h('tr', {}, h('th', {}, ...k.split(' ').flatMap((x) => [h('kbd', {}, x), ' '])), h('td', {}, t)))))
+  d.addEventListener('click', (e) => { if (e.target === d) d.close() })
+  document.body.append(d)
+}
+
+// ---------- drop and keyboard ----------
+
+for (const type of ['dragover', 'drop'] as const) {
+  window.addEventListener(type, (e) => {
+    e.preventDefault()
+    const file = e.dataTransfer?.files[0]
+    if (type === 'drop' && file) void openFile(file)
+  })
+}
+
+window.addEventListener('keydown', (e) => {
+  const t = e.target as HTMLElement
+  const typing = t.matches('input:not([type=range]):not([type=checkbox]), select, textarea')
+  const cmd = e.ctrlKey || e.metaKey
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+  if (($('help') as HTMLDialogElement).open) return
+  if (cmd && key === 's') { e.preventDefault(); saveProject(); return }
+  if (cmd && key === 'o') { e.preventDefault(); $('file').click(); return }
+  if (typing) return
+  if (cmd) {
+    if (key === 'z') { if (e.shiftKey) ed.redo(); else ed.undo() }
+    else if (key === 'y') ed.redo()
+    else if (key === 'c') {
+      if (ed.copySelectedKeys()) toast('Keys copied')
+      else { ed.copyPose(); toast('Pose copied'); lastCopy = 'pose'; return }
+      lastCopy = 'keys'
+    } else if (key === 'v') { if (lastCopy === 'keys') ed.pasteKeys(); else ed.pastePose() }
+    else return
+    e.preventDefault()
+    return
+  }
+  if (e.altKey) return
+  const limb = ed.selected >= 0 ? ed.limbOf(ed.selected) : undefined
+  const actions: Record<string, () => void> = {
+    ' ': () => ed.setPlaying(!ed.playing),
+    ArrowLeft: () => ed.setFrame(ed.wholeFrame - (e.shiftKey ? 10 : 1)),
+    ArrowRight: () => ed.setFrame(ed.wholeFrame + (e.shiftKey ? 10 : 1)),
+    Home: () => ed.setFrame(0),
+    End: () => ed.setFrame(ed.clip.length),
+    ',': () => ed.jumpKey(-1), '.': () => ed.jumpKey(1),
+    k: () => ed.keyPose(e.shiftKey),
+    w: () => ed.setTool('move'), e: () => ed.setTool('rotate'),
+    i: () => (limb ? ed.toggleIk(limb.id) : toast('Select a hand or foot first.')),
+    p: () => (limb ? ed.togglePin(limb) : toast('Select a hand or foot first.')),
+    b: () => ed.setView({ bones: !ed.view.bones }), g: () => ed.setView({ ghosts: !ed.view.ghosts }), t: () => ed.setView({ trail: !ed.view.trail }),
+    f: () => view.look('keep'), 1: () => view.look('front'), 3: () => view.look('left'), 4: () => view.look('back'), 7: () => view.look('top'),
+    Delete: () => ed.deleteSelectedKeys(), Backspace: () => ed.deleteSelectedKeys(),
+    Escape: () => { ed.selectKeys(new Set()); ed.select(-1) },
+    '?': () => ($('help') as HTMLDialogElement).showModal(),
+  }
+  const run = actions[key]
+  if (!run) return
+  e.preventDefault()
+  // A focused button would also react to Space.
+  if (t.matches('button')) t.blur()
+  run()
+})
+let lastCopy: 'keys' | 'pose' = 'pose'
+
+// ---------- keeping the last session ----------
+
+let saveTimer = 0
+const fresh = new URLSearchParams(location.search).has('fresh')
+ed.on((e) => {
+  if (fresh || (e !== 'doc' && e !== 'model')) return
+  clearTimeout(saveTimer)
+  if (e === 'model') modelKept = keepModel(ed.model.file, ed.snapshot()).catch(() => undefined)
+  else saveTimer = window.setTimeout(() => { modelKept.then(() => keepState(ed.snapshot())).catch(() => undefined) }, 800)
+})
+/** The built-in character is only stored once there is something of yours to keep. */
+let modelKept: Promise<unknown> = Promise.resolve()
+async function restore(): Promise<void> {
+  if (fresh) return
+  const last = await lastSession().catch(() => undefined)
+  if (!last) {
+    modelKept = keepModel(ed.model.file, ed.snapshot())
+    return
+  }
+  try {
+    await ed.restore(last.model, checkState(last.state as Record<string, unknown>), view.renderer)
+  } catch (e) {
+    await forget().catch(() => undefined)
+    say(e)
+  }
+}
+
+// ---------- theme ----------
+
+async function applyTheme(): Promise<void> {
+  const t = await desktop?.theme().catch(() => null)
+  const safe = (v: string | undefined): string | undefined => (v && /^#[0-9a-f]{6}$/i.test(v) ? v : undefined)
+  const [bg, fg, accent] = [safe(t?.background), safe(t?.foreground), safe(t?.accent)]
+  const root = document.documentElement
+  if (bg && fg) {
+    const light = parseInt(bg.slice(1, 3), 16) + parseInt(bg.slice(3, 5), 16) + parseInt(bg.slice(5, 7), 16) > 382
+    root.style.setProperty('--bg', bg)
+    root.style.setProperty('--text', fg)
+    root.style.colorScheme = light ? 'light' : 'dark'
+    if (accent) root.style.setProperty('--accent', accent)
+  }
+  view.applyTheme()
+  timeline.redraw()
+}
+desktop?.onTheme(() => void applyTheme())
+
+leftPanel(ed, $('left'))
+rightPanel(ed, $('right'))
+transport(ed, $('transport'), () => timeline.fit())
+topBar()
+viewBar()
+helpDialog()
+
+let last = performance.now()
+function loop(now: number): void {
+  const dt = Math.min(0.1, (now - last) / 1000)
+  last = now
+  ed.tick(dt)
+  ed.model.update?.(dt)
+  view.frame()
+  timeline.draw()
+  requestAnimationFrame(loop)
+}
+
+await Promise.all([restore(), applyTheme()])
+timeline.fit()
+requestAnimationFrame(loop)
+document.body.classList.add('ready')
+;(window as unknown as Record<string, unknown>).nekoAnimation = { ed, view, css }
