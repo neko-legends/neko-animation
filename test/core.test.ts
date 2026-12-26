@@ -1,10 +1,12 @@
-import { Bone, Group, Matrix4, Mesh, Quaternion, Skeleton, SkinnedMesh, Vector3 } from 'three'
+import { AnimationMixer, Bone, BoxGeometry, Float32BufferAttribute, Group, LoopOnce, Matrix4, Mesh, MeshBasicMaterial, Quaternion, Skeleton, SkinnedMesh, Vector3 } from 'three'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { bakeForFile, bakeForThree, importClip } from '../src/core/bake'
 import { addPin, copyKeys, deleteKeys, emptyClip, keyName, moveKeys, pasteKeys, pinAt, pinWeight, releasePin, setFps, setLength, writeKey } from '../src/core/clip'
 import { reduceTrack, sampleTrack, setKey } from '../src/core/curve'
+import { exportFbx } from '../src/core/fbx'
 import { injectAnimations, readGlb, writeGlb } from '../src/core/glb'
 import { HAND_SHAPES, handPose } from '../src/core/hands'
 import { solveTwoBone, turnInWorld, worldPos, worldRot } from '../src/core/ik'
@@ -376,5 +378,118 @@ describe('files', () => {
     expect(s.clips[0]!.tracks).toEqual({ 'A|q': [{ f: 2, v: [0, 0, 0, 1], e: 'auto' }] })
     expect(s.clips[0]!.pins).toEqual([])
     expect(() => checkState({})).toThrow(/no animation/)
+  })
+})
+
+describe('FBX export', () => {
+  /** Reads the file back with a separate reader and gives a way to play it. */
+  const read = (data: ArrayBuffer) => {
+    const root = new FBXLoader().parse(data, '')
+    const mixer = new AnimationMixer(root)
+    const bone = (name: string) => root.getObjectByName(name)!
+    const show = (take: number, seconds: number): void => {
+      mixer.stopAllAction()
+      const action = mixer.clipAction(root.animations[take]!)
+      action.setLoop(LoopOnce, 1).clampWhenFinished = true
+      action.play()
+      mixer.setTime(seconds)
+      root.updateMatrixWorld(true)
+    }
+    return { root, bone, show }
+  }
+  /** Where every point of the visible model is. */
+  const surface = (root: import('three').Object3D): Vector3[] => {
+    root.updateMatrixWorld(true)
+    const out: Vector3[] = []
+    root.traverse((o) => {
+      const m = o as SkinnedMesh
+      if (!m.isMesh) return
+      m.skeleton?.update()
+      for (let i = 0; i < m.geometry.getAttribute('position').count; i++) out.push(m.getVertexPosition(i, new Vector3()).applyMatrix4(m.matrixWorld))
+    })
+    return out
+  }
+  /** The largest gap from some 250 points of one surface to the nearest point of the other. */
+  const farthest = (a: Vector3[], b: Vector3[]): number => {
+    let worst = 0
+    for (let i = 0; i < a.length; i += Math.ceil(a.length / 250)) {
+      let near = Infinity
+      for (const q of b) near = Math.min(near, a[i]!.distanceToSquared(q))
+      worst = Math.max(worst, near)
+    }
+    return Math.sqrt(worst)
+  }
+  const model = { mesh: {} }
+
+  it('keeps the shape, the size in centimetres, and the pinned feet', async () => {
+    const clip = pinHere(pinHere(moving(), 'left-foot', 0, null), 'right-foot', 0, null)
+    resetPose(rig)
+    const rest = surface(rig.root).map((p) => p.multiplyScalar(100))
+    const f = read(await exportFbx(rig, [clip], model))
+    expect(farthest(rest, surface(f.root))).toBeLessThan(0.01)
+    const feet = ['left-foot', 'right-foot'].map((id) => rig.nodes[limb(id).end]!.object.name)
+    for (const frame of [0, 7, 25, 41, 60]) {
+      applyPose(rig, clip, frame)
+      rig.root.updateMatrixWorld(true)
+      f.show(0, frame / 30)
+      for (const name of [...feet, 'Hips']) expect(worldPos(f.bone(name)).distanceTo(worldPos(rig.root.getObjectByName(name)!).multiplyScalar(100))).toBeLessThan(0.01)
+      expect(farthest(surface(rig.root).map((p) => p.multiplyScalar(100)), surface(f.root))).toBeLessThan(0.02)
+    }
+  })
+  it('writes one take per animation, each with its own length', async () => {
+    const f = read(await exportFbx(rig, [moving(), { ...emptyClip('squat', 24, 48) }], model))
+    expect(f.root.animations.map((a) => a.name)).toEqual(['squat', 'squat_2'])
+    expect(f.root.animations.map((a) => Math.round(a.duration * 1000))).toEqual([2000, 2000])
+  })
+  it('can leave the model out', async () => {
+    const data = await exportFbx(rig, [moving()])
+    const f = read(data)
+    const kinds = { bones: 0, meshes: 0 }
+    f.root.traverse((o) => { if ((o as Bone).isBone) kinds.bones++; if ((o as Mesh).isMesh) kinds.meshes++ })
+    expect(kinds).toEqual({ bones: rig.nodes.length, meshes: 0 })
+    f.show(0, 25 / 30)
+    expect(worldPos(f.bone('Hips')).y).toBeCloseTo(62, 2)
+    expect(data.byteLength).toBeLessThan((await exportFbx(rig, [moving()], model)).byteLength)
+  })
+  it('turns smoothly through a full circle', async () => {
+    let clip = emptyClip('spin', 30, 40)
+    for (let k = 0; k <= 8; k++) clip = writeKey(clip, trackId('Hips', 'q'), k * 5, new Quaternion().setFromAxisAngle(v(0.3, 1, 0.2).normalize(), (k * Math.PI) / 4).toArray(), [0, 0, 0, 1])
+    const f = read(await exportFbx(rig, [clip]))
+    for (let frame = 0; frame <= 40; frame++) {
+      applyPose(rig, clip, frame)
+      f.show(0, frame / 30)
+      expect(worldRot(f.bone('Hips')).angleTo(worldRot(rig.nodes[node('Hips')]!.object))).toBeLessThan(1e-3)
+    }
+  })
+  it('keeps face shapes, their animation, and a hat that hangs from a bone', async () => {
+    const root = makeMannequin()
+    let face: SkinnedMesh | undefined
+    root.traverse((o) => { if ((o as SkinnedMesh).isSkinnedMesh) face ??= o as SkinnedMesh })
+    const g = (face!.geometry = face!.geometry.clone())
+    const n = g.getAttribute('position').count
+    g.morphAttributes.position = [new Float32BufferAttribute(new Float32Array(n * 3).map((_, i) => (i < 30 && i % 3 === 1 ? 0.05 : 0)), 3)]
+    g.morphTargetsRelative = true
+    face!.updateMorphTargets()
+    face!.morphTargetDictionary = { smile: 0 }
+    const hat = new Mesh(new BoxGeometry(0.1, 0.1, 0.1))
+    hat.name = 'Hat'
+    // Two materials that happen to share a name have to stay two.
+    hat.material = [new MeshBasicMaterial({ name: 'Cloth', color: 'red' }), new MeshBasicMaterial({ name: 'Cloth', color: 'blue' })]
+    hat.position.y = 0.3
+    root.getObjectByName('Head')!.add(hat)
+    rig = buildRig(root)
+    let clip = writeKey(moving(), trackId('smile', 'w'), 0, [0])
+    clip = writeKey(clip, trackId('smile', 'w'), 30, [1])
+    const f = read(await exportFbx(rig, [clip], model))
+    f.show(0, 1)
+    applyPose(rig, clip, 30)
+    root.updateMatrixWorld(true)
+    let got: number | undefined
+    f.root.traverse((o) => { const at = (o as Mesh).morphTargetDictionary?.smile; if (at !== undefined) got = (o as Mesh).morphTargetInfluences![at] })
+    expect(got).toBeCloseTo(1, 4)
+    const cloth = (f.bone('Hat') as Mesh).material as MeshBasicMaterial[]
+    expect(cloth.map((m) => [m.name, m.color.getHexString()])).toEqual([['Cloth', 'ff0000'], ['Cloth_2', '0000ff']])
+    expect(worldPos(f.bone('Hat')).distanceTo(worldPos(hat).multiplyScalar(100))).toBeLessThan(0.01)
+    expect(farthest(surface(root).map((p) => p.multiplyScalar(100)), surface(f.root))).toBeLessThan(0.02)
   })
 })

@@ -1,7 +1,7 @@
 import '../style.css'
 import { checkState } from '../core/project'
 import { css, download, h, icon, toast } from './dom'
-import { Editor } from './editor'
+import { Editor, type ExportFormat } from './editor'
 import { extension, MODEL_TYPES } from './load'
 import { leftPanel, rightPanel, transport } from './panels'
 import { forget, keepModel, keepState, lastSession } from './store'
@@ -10,7 +10,7 @@ import { Viewport } from './viewport'
 
 interface Desktop { theme(): Promise<Record<string, string> | null>; onTheme(fn: () => void): void }
 const desktop = (window as unknown as { nekoDesktop?: Desktop }).nekoDesktop
-const $ = (id: string): HTMLElement => document.getElementById(id)!
+const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T
 
 const ed = new Editor()
 const view = start3d()
@@ -54,12 +54,19 @@ function saveProject(): void {
   ed.markSaved()
 }
 async function exportModel(all: boolean): Promise<void> {
+  const format = $<HTMLSelectElement>('format').value as ExportFormat
+  document.body.classList.add('busy')
+  // Let the button and cursor redraw first: a big model takes a few seconds.
+  await new Promise((done) => setTimeout(done, 30))
   try {
-    const { data, ext } = await ed.exportModel(all)
-    download(data, `${baseName()}-${all ? 'animated' : ed.clip.name.replace(/[^\w-]+/g, '-').toLowerCase()}.${ext}`)
-    toast(`Exported ${all && ed.clips.length > 1 ? `${ed.clips.length} animations` : 'the animation'} with the model as .${ext}`)
+    const { data, ext, skippedPictures } = await ed.exportModel(all, format)
+    download(data, `${baseName()}-${all ? (format === 'fbx-motion' ? 'animations' : 'animated') : ed.clip.name.replace(/[^\w-]+/g, '-').toLowerCase()}.${ext}`)
+    const what = all && ed.clips.length > 1 ? `${ed.clips.length} animations` : 'the animation'
+    toast(`Exported ${what} ${format === 'fbx-motion' ? 'with the skeleton only' : 'with the model'} as .${ext}${skippedPictures ? `. ${skippedPictures} pictures could not be included` : ''}`)
   } catch (e) {
     say(e)
+  } finally {
+    document.body.classList.remove('busy')
   }
 }
 
@@ -75,6 +82,10 @@ function topBar(): void {
   const b = (label: string, title: string, fn: () => void, cls = ''): HTMLButtonElement => h('button', { type: 'button', title, class: cls, onclick: fn }, label)
   const undo = h('button', { type: 'button', onclick: () => ed.undo() }, icon('undo'))
   const redo = h('button', { type: 'button', onclick: () => ed.redo() }, icon('redo'))
+  const format = h('select', { id: 'format', 'aria-label': 'Export as', title: 'What kind of file to export', onchange: () => localStorage.setItem('export-format', format.value) },
+    ...([['glb', 'GLB / VRM'], ['fbx', 'FBX'], ['fbx-motion', 'FBX, animation only']] as const).map(([v, t]) => h('option', { value: v }, t)))
+  const last = localStorage.getItem('export-format')
+  if (last && [...format.options].some((o) => o.value === last)) format.value = last
   $('top').append(
     h('strong', { class: 'brand' }, 'Neko Animation'), pick,
     h('div', { class: 'group' }, b('Open', 'Open a model or a project (Ctrl+O). You can also drop a file anywhere.', () => pick.click()), b('Mannequin', 'Start with the built-in character', () => { if (mayReplace()) ed.useMannequin() }), b('Save', 'Save the animation and model as one project file (Ctrl+S)', saveProject)),
@@ -82,7 +93,7 @@ function topBar(): void {
     h('div', { class: 'group' }, clips, name, b('New', 'New empty animation', () => ed.newClip(false)), b('Duplicate', 'Copy this animation', () => ed.newClip(true)), b('Delete', 'Delete this animation', () => ed.deleteClip())),
     h('div', { class: 'space' }),
     b('Help', 'Shortcuts and tips (?)', () => ($('help') as HTMLDialogElement).showModal()),
-    h('div', { class: 'group' }, b('Export', 'Export the model with every animation', () => void exportModel(true), 'primary'), b('This one only', 'Export the model with only the animation you are looking at', () => void exportModel(false))),
+    h('div', { class: 'group' }, format, b('Export', 'Export all animations in one file', () => void exportModel(true), 'primary'), b('This one only', 'Export only the animation you are looking at', () => void exportModel(false))),
   )
   const run = (): void => {
     if (document.activeElement !== name) name.value = ed.clip.name
@@ -126,7 +137,7 @@ function helpDialog(): void {
       h('li', {}, 'Go to a frame on the timeline and pose the character. Each change is saved there as a key.'),
       h('li', {}, 'Drag a square handle to move a hand or foot. With ', h('b', {}, 'IK'), ' on, the whole arm or leg follows. Drag a knee or elbow to swing it.'),
       h('li', {}, h('b', {}, 'Pin'), ' a foot and it stays exactly there while you move the body. Go to a later frame and press Pin again to let go. Drag the ends of the bar in the timeline to change when.'),
-      h('li', {}, 'Export gives you the model with its animations, for Unity, Unreal, Godot, Blender or the web.')),
+      h('li', {}, 'Export gives you the model with its animations as GLB or FBX, for Unity, Unreal, Godot, Blender or the web. “FBX, animation only” leaves the model out, for a character your game already has.')),
     h('table', {}, ...keys.map(([k, t]) => h('tr', {}, h('th', {}, ...k.split(' ').flatMap((x) => [h('kbd', {}, x), ' '])), h('td', {}, t)))))
   d.addEventListener('click', (e) => { if (e.target === d) d.close() })
   document.body.append(d)

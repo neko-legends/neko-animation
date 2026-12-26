@@ -1,7 +1,8 @@
-import { Quaternion, Vector3, type WebGLRenderer } from 'three'
+import { Quaternion, Vector3, type Texture, type WebGLRenderer } from 'three'
 import { bakeForFile, bakeForThree, importClip } from '../core/bake'
 import * as C from '../core/clip'
 import { reduceTrack } from '../core/curve'
+import type { FbxImage } from '../core/fbx'
 import { injectAnimations } from '../core/glb'
 import { HAND_SHAPES, handPose, type HandShape } from '../core/hands'
 import { worldPos, worldRot } from '../core/ik'
@@ -11,7 +12,10 @@ import { packProject, unpackProject, type ModelFile, type ProjectState } from '.
 import { customLimb, type Limb } from '../core/rig'
 import { newId, trackId, type Channel, type Clip, type Ease, type Pin } from '../core/types'
 import { loadModel, mannequinModel, type LoadedModel } from './load'
+import { pictureOf } from './picture'
 
+/** 'fbx-motion' is the skeleton and its animation without the model. */
+export type ExportFormat = 'glb' | 'fbx' | 'fbx-motion'
 export type Tool = 'move' | 'rotate'
 export type EditorEvent = 'doc' | 'frame' | 'select' | 'model' | 'play' | 'view' | 'saved'
 
@@ -489,22 +493,37 @@ export class Editor {
     this.useModel(await loadModel(file, renderer), state)
   }
 
-  /** A GLB (or VRM) with the animations in it, ready for a game engine or another program. */
-  async exportModel(all: boolean): Promise<{ data: ArrayBuffer; ext: string; lossless: boolean }> {
+  /** The model with its animations, ready for a game engine or another program. */
+  async exportModel(all: boolean, format: ExportFormat = 'glb'): Promise<{ data: ArrayBuffer; ext: string; lossless: boolean; skippedPictures: number }> {
     const clips = all ? this.clips : [this.clip]
     const { rig, model, limbs } = this
     try {
+      if (format !== 'glb') {
+        let skippedPictures = 0
+        const image = async (t: Texture): Promise<FbxImage | undefined> => {
+          const found = (await model.storedImage?.(t)) ?? (await pictureOf(t))
+          if (!found) skippedPictures++
+          return found
+        }
+        const { exportFbx } = await import('../core/fbx')
+        const data = await exportFbx(rig, clips, { limbs, unit: model.unit, ...(format === 'fbx' ? { mesh: { image } } : {}) })
+        return { data, ext: 'fbx', lossless: false, skippedPictures }
+      }
       if (model.nodeOf && model.file.data) {
         const data = injectAnimations(model.file.data, clips.map((c) => bakeForFile(rig, c, limbs, model.nodeOf!)))
-        return { data, ext: model.file.name.toLowerCase().endsWith('.vrm') ? 'vrm' : 'glb', lossless: true }
+        return { data, ext: model.file.name.toLowerCase().endsWith('.vrm') ? 'vrm' : 'glb', lossless: true, skippedPictures: 0 }
       }
       const animations = clips.map((c) => bakeForThree(rig, c, limbs)).filter((c) => c.tracks.length)
       const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js')
       const parent = rig.root.parent
       parent?.remove(rig.root)
+      // GLB is always in metres; an FBX model usually is not.
+      const scale = rig.root.scale.clone()
+      rig.root.scale.multiplyScalar(model.unit / 100)
       try {
-        return { data: (await new GLTFExporter().parseAsync(rig.root, { binary: true, trs: true, animations, onlyVisible: false })) as ArrayBuffer, ext: 'glb', lossless: false }
+        return { data: (await new GLTFExporter().parseAsync(rig.root, { binary: true, trs: true, animations, onlyVisible: false })) as ArrayBuffer, ext: 'glb', lossless: false, skippedPictures: 0 }
       } finally {
+        rig.root.scale.copy(scale)
         parent?.add(rig.root)
       }
     } finally {

@@ -1,16 +1,17 @@
-// Tries real characters: node test/e2e/models.mjs <out folder> <model files...>
+// Tries real characters: node test/e2e/models.mjs [--fbx] <out folder> <model files...>
 // Opens each, squats with pinned feet, exports, opens the export and measures foot sliding.
 import path from 'node:path'
 import fs from 'node:fs'
 import { launch } from './browser.mjs'
-const [out, ...files] = process.argv.slice(2)
+const fbx = process.argv.includes('--fbx')
+const [out, ...files] = process.argv.slice(2).filter((a) => a !== '--fbx')
 const run = async (file, n) => {
   const { page, close, errors } = await launch()
   page.setDefaultTimeout(25000)
   const row = { file: path.basename(file) }
   try {
     await page.setInputFiles('#file', file)
-    await page.waitForFunction((x) => window.nekoAnimation.ed.model.file.name === x || document.querySelector('#toast.show.bad'), row.file, { timeout: 40000 })
+    await page.waitForFunction((x) => window.nekoAnimation.ed.model.file.name === x || document.querySelector('#toast.show.bad'), row.file, { timeout: 90000 })
     Object.assign(row, await page.evaluate(() => {
       const { ed } = window.nekoAnimation
       if (ed.model.file.name === 'Mannequin') return { error: document.querySelector('#toast').textContent }
@@ -39,13 +40,23 @@ const run = async (file, n) => {
     await page.waitForTimeout(300)
     await page.screenshot({ path: `${out}/model-${n}.png` })
     if (!row.error) {
+      if (fbx) {
+        await page.selectOption('#format', 'fbx')
+        // Where bones and face shapes should be, in centimetres, for checking the file in other programs.
+        fs.writeFileSync(`${out}/export-${n}.json`, JSON.stringify(await page.evaluate(() => {
+          const { ed } = window.nekoAnimation
+          const spots = [0, 15, 30, 60].map((f) => { ed.setFrame(f); return [f, Object.fromEntries(ed.rig.nodes.map((n) => [n.label, n.object.getWorldPosition(ed.rig.forward.clone()).multiplyScalar(ed.model.unit).toArray()]))] })
+          ed.setFrame(30)
+          return { spots, height: ed.rig.height * ed.model.unit, feet: ed.limbs.filter((l) => l.kind === 'leg').map((l) => ed.rig.nodes[l.end].label) }
+        })))
+      }
       const [d] = await Promise.all([page.waitForEvent('download'), page.click('#top button:text-is("This one only")')])
       const to = `${out}/export-${n}${path.extname(d.suggestedFilename())}`
       await d.saveAs(to)
       row.size = `${(fs.statSync(file).size / 1e6).toFixed(1)} -> ${(fs.statSync(to).size / 1e6).toFixed(1)} MB`
       page.once('dialog', (x) => x.accept())
       await page.setInputFiles('#file', to)
-      await page.waitForFunction((x) => window.nekoAnimation.ed.model.file.name === x, path.basename(to), { timeout: 40000 })
+      await page.waitForFunction((x) => window.nekoAnimation.ed.model.file.name === x, path.basename(to), { timeout: 90000 })
       Object.assign(row, await page.evaluate(() => {
         const { ed } = window.nekoAnimation
         const V = ed.rig.root.position.constructor
@@ -60,7 +71,7 @@ const run = async (file, n) => {
         return { reopenedDrop: `${((100 * (top - hips.getWorldPosition(new V()).y)) / ed.rig.height).toFixed(1)}%`, slide: `${((100 * slide) / ed.rig.height).toFixed(4)}% of height` }
       }))
       await page.screenshot({ path: `${out}/model-${n}-reopened.png` })
-      fs.rmSync(to)
+      if (!fbx) fs.rmSync(to)
     }
   } catch (e) { row.error = String(e).slice(0, 300) }
   if (errors.length) row.errors = errors.slice(0, 3)

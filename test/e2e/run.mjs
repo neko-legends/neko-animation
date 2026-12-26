@@ -160,6 +160,31 @@ async function files() {
     await page.waitForFunction(() => window.nekoAnimation.ed.model.file.name === 'Mannequin')
     assert.deepEqual(await facts(), start)
   })
+  await check('exports an FBX that opens again, moves the same and keeps its size', async () => {
+    const spots = () => page.evaluate(() => {
+      const { ed } = window.nekoAnimation
+      return [0, 30, 45, 90].map((f) => { ed.setFrame(f); return ['LeftFoot', 'RightHand', 'Head'].map((n) => ed.rig.nodes[ed.rig.byKey.get(n)].object.getWorldPosition(ed.rig.forward.clone()).toArray()) }).flat(2)
+    })
+    const project = await save('Save', 'before-fbx.nekoanim')
+    const here = await spots()
+    await page.selectOption('#format', 'fbx-motion')
+    const motion = await save('Export', 'motion.fbx')
+    await page.selectOption('#format', 'fbx')
+    const fbx = await save('Export', 'mannequin.fbx')
+    assert.ok(fs.statSync(motion).size < fs.statSync(fbx).size)
+    await open(fbx)
+    const f = await facts()
+    assert.deepEqual([f.bones, f.limbs, f.clips, f.length], [start.bones, 4, ['Squat and wave'], 90])
+    const there = await spots()
+    here.forEach((x, i) => assert.ok(Math.abs(x * 100 - there[i]) < 0.05, `${x * 100} became ${there[i]}`))
+    // A model measured in centimetres comes out in metres as GLB.
+    await page.selectOption('#format', 'glb')
+    await open(await save('Export', 'from-fbx.glb'))
+    ;(await spots()).forEach((x, i) => assert.ok(Math.abs(x - here[i]) < 0.0005, `${here[i]} became ${x}`))
+    await page.setInputFiles('#file', project)
+    await page.waitForFunction(() => window.nekoAnimation.ed.model.file.name === 'Mannequin')
+    assert.deepEqual(await facts(), start)
+  })
   await check('the view is back on your pose after an export', async () => {
     const drawn = () => page.evaluate(async () => {
       const { ed, view } = window.nekoAnimation

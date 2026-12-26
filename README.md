@@ -12,7 +12,10 @@ Animate any rigged 3D model in your browser or as a desktop app: a timeline, IK 
 - **A pin for each hand and foot.** Pin a foot on one frame, move the body, and the foot does not slide. Pins are bars on the timeline: drag the ends to change when they hold. They can hold the angle too, and ease in or out.
 - **Timeline:** drag, box-select, copy, paste and delete keys; four kinds of easing; loop; several animations per model; frame rate and length.
 - **Posing tools:** auto-key, copy and paste pose, flip left and right, hand shapes, face shapes, ghosts of the previous and next key, and a motion trail.
-- **Exports** the model with its animations. For GLB and VRM the animation is written into your original file, so materials, textures and VRM data stay exactly as they were. Pins and IK are baked into normal bone keys, so it plays anywhere: Unity, Unreal, Godot, Blender, the web.
+- **Exports GLB, VRM and FBX**, for Unity, Unreal, Godot, Blender, Maya or the web. Pins and IK are baked into normal bone keys, so the motion plays the same everywhere.
+  - **GLB / VRM:** the animation is written into your original file, so materials, textures and VRM data stay exactly as they were.
+  - **FBX:** the model with its skeleton, skin weights, face shapes and textures inside, and one take for each animation.
+  - **FBX, animation only:** just the skeleton and its takes, for a character your game already has.
 - **Saves projects** as one `.nekoanim` file with the model inside, and remembers your last session.
 
 Everything runs on your computer. No file is uploaded.
@@ -43,7 +46,9 @@ Press **Help** in the app for the full list.
 
 ## Limits
 
-- Exporting an FBX gives you a GLB. There is no FBX export.
+- FBX stores simple materials: colour, colour texture and normal map. Toon shading, glow and see-through textures have to be set up again in the other program.
+- Unity does not show vertex colours, or a colour tint on top of a texture, with the material it makes for an FBX. In Unity, use Extract Textures on the model to see its textures.
+- Unity simplifies animation when it imports. For feet that hold perfectly still, set Anim. Compression to Off on the model's Animation tab.
 - A `.gltf` that keeps its data in separate files has to be saved as `.glb` first.
 - There is no curve editor: shape the motion with keys and easing.
 - Copying an animation from one skeleton to a different one is not supported yet.
@@ -63,7 +68,7 @@ npm run dist      # release/Neko-Animation_<version>_amd64.AppImage
 
 `src/core` is the animation engine and has no user interface in it. `src/app` is the editor. `electron` is the desktop window.
 
-`node test/e2e/models.mjs <out folder> <models…>` tries your own characters: it squats each one with pinned feet, exports it, opens the export and measures how far the feet slide.
+`node test/e2e/models.mjs [--fbx] <out folder> <models…>` tries your own characters: it squats each one with pinned feet, exports it, opens the export and measures how far the feet slide. With `--fbx` it keeps the FBX and writes where every bone should be, for checking the file in Blender or Unity.
 
 ## Licence
 

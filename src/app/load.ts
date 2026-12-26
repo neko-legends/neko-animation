@@ -1,10 +1,11 @@
 import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm'
-import { LoadingManager, type AnimationClip, type Group, type Object3D, type WebGLRenderer } from 'three'
+import { LoadingManager, type AnimationClip, type Group, type Object3D, type Texture, type WebGLRenderer } from 'three'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
+import type { FbxImage } from '../core/fbx'
 import { makeMannequin } from '../core/mannequin'
 import { mergeRepeatedBones } from '../core/merge'
 import type { ModelFile } from '../core/project'
@@ -17,6 +18,10 @@ export interface LoadedModel {
   /** Node numbers in the file, for models we can write back into unchanged. */
   readonly nodeOf?: (o: Object3D) => number | undefined
   readonly update?: (dt: number) => void
+  /** Centimetres in one unit of this model. */
+  readonly unit: number
+  /** A texture's picture exactly as it is stored in the file, when that can be used elsewhere. */
+  readonly storedImage?: (t: Texture) => Promise<FbxImage | undefined>
 }
 
 const VRM_SLOTS: Record<string, string> = { hips: 'hips', neck: 'neck', head: 'head', spine: 'spine1', chest: 'spine2', upperChest: 'spine3' }
@@ -41,7 +46,7 @@ function vrmBones(vrm: VRM): Map<HumanSlot, Object3D> {
 }
 
 export function mannequinModel(): LoadedModel {
-  return { file: { name: 'Mannequin' }, rig: buildRig(makeMannequin()), clips: [] }
+  return { file: { name: 'Mannequin' }, rig: buildRig(makeMannequin()), clips: [], unit: 100 }
 }
 
 export const MODEL_TYPES = ['glb', 'gltf', 'vrm', 'fbx']
@@ -54,7 +59,7 @@ export async function loadModel(file: ModelFile, renderer: WebGLRenderer): Promi
     // Textures an FBX only points to are not in the file; skip them instead of failing.
     const root: Group = new FBXLoader(new LoadingManager()).parse(file.data, '')
     mergeRepeatedBones(root)
-    return { file, rig: buildRig(root, root.animations), clips: root.animations }
+    return { file, rig: buildRig(root, root.animations), clips: root.animations, unit: Number(root.userData.unitScaleFactor) || 1 }
   }
   if (!MODEL_TYPES.includes(type)) throw new Error(`"${file.name}" is not a model I can open. Use GLB, GLTF, VRM or FBX.`)
   const draco = new DRACOLoader()
@@ -77,7 +82,15 @@ export async function loadModel(file: ModelFile, renderer: WebGLRenderer): Promi
     }
     const isGlb = new DataView(file.data).getUint32(0, true) === 0x46546c67
     return {
-      file, rig, clips: gltf.animations,
+      file, rig, clips: gltf.animations, unit: 100,
+      storedImage: async (t) => {
+        const { textures = [], images = [] } = gltf.parser.json as { textures?: { source?: number }[]; images?: { bufferView?: number; mimeType?: string }[] }
+        const at = gltf.parser.associations.get(t)?.textures
+        const image = at === undefined ? undefined : images[textures[at]?.source ?? -1]
+        const ext = image?.mimeType === 'image/png' ? 'png' : image?.mimeType === 'image/jpeg' ? 'jpg' : undefined
+        if (image?.bufferView === undefined || !ext) return undefined
+        return { data: new Uint8Array((await gltf.parser.getDependency('bufferView', image.bufferView)) as ArrayBuffer), ext }
+      },
       ...(isGlb ? { nodeOf } : {}),
       ...(vrm ? { update: (dt: number) => { for (const m of vrm.materials ?? []) (m as unknown as { update?: (d: number) => void }).update?.(dt) } } : {}),
     }
