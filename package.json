@@ -1,7 +1,7 @@
 {
   "name": "neko-animation",
   "productName": "Neko Animation",
-  "version": "26.12.29",
+  "version": "26.12.30",
   "description": "Animate any rigged 3D model: a timeline, IK for hands and feet, and pins that hold them in place.",
   "license": "MIT",
   "private": true,

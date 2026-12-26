@@ -240,13 +240,18 @@ function planBody(from: Rig, a: Rest, axesA: Quaternion, to: Rig, b: Rest, axesB
   // Everything along the floor and up is scaled by the length of the legs, so feet that stand still
   // keep standing still.
   const middle = (at: Points, part: 'foot' | 'upperLeg'): Vector3 | undefined => { const [l, r] = [at(`left:${part}`), at(`right:${part}`)]; return l && r ? l.clone().add(r).multiplyScalar(0.5) : undefined }
-  const base = (at: Points): { floor: Vector3; leg: number } => {
+  const base = (at: Points): { floor: Vector3; leg: number; tall: number } => {
     const [h, foot, top] = [at('center:hips')!, middle(at, 'foot'), middle(at, 'upperLeg')!]
-    return { floor: h.clone().setY(foot?.y ?? 0), leg: foot ? top.y - foot.y : top.y }
+    // Along the bones, because without a standing pose to go by the legs may be folded.
+    const long = (s: (typeof SIDES)[number]): number => { const [x, y, z] = (['upperLeg', 'lowerLeg', 'foot'] as const).map((p) => at(`${s}:${p}`)); return x && y && z ? x.distanceTo(y) + y.distanceTo(z) : 0 }
+    const leg = (long('left') + long('right')) / 2 || top.y
+    const lowest = Math.min(at('left:foot')?.y ?? 0, at('right:foot')?.y ?? 0)
+    // How high the hips are when this body stands on straight legs.
+    return { floor: h.clone().setY(foot ? lowest : 0), leg, tall: foot ? leg + h.y - top.y : h.y }
   }
   const [floorA, floorB] = [base(pointA), base(pointB)]
   const scale = floorA.leg > 1e-9 && floorB.leg > 1e-9 ? floorB.leg / floorA.leg : to.height / from.height
-  const lift = pointB('center:hips')!.y - floorB.floor.y - (pointA('center:hips')!.y - floorA.floor.y) * scale
+  const lift = floorB.tall - floorA.tall * scale
   const place = (i: number): Vector3 => worldPos(from.nodes[i]!.object).applyQuaternion(across).sub(floorA.floor).multiplyScalar(scale).add(floorB.floor)
 
   const feet = to.limbs.filter((l) => l.kind === 'leg').flatMap((l) => { const i = from.human.get(`${l.side}:foot`); return i === undefined ? [] : [{ l, i }] })

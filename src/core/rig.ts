@@ -1,4 +1,4 @@
-import { Bone, Box3, Quaternion, SkinnedMesh, Vector3, type AnimationClip, type Mesh, type Object3D } from 'three'
+import { Bone, Box3, Group, Quaternion, SkinnedMesh, Vector3, type AnimationClip, type Mesh, type Object3D } from 'three'
 import { FINGERS, readName, sideKey, type Finger, type NameInfo, type Part, type Side } from './names'
 import { worldPos, worldRot } from './ik'
 
@@ -61,6 +61,29 @@ const originalName = (o: Object3D): string => {
 
 /** Bones named by the file itself (VRM files say which bone is which). */
 export type KnownBones = ReadonlyMap<HumanSlot, Object3D>
+
+/**
+ * An FBX with one node at the top is opened as that node, not as a scene around it. When its
+ * animations move that node (often called "root"), it needs a scene around it to move in.
+ * The loader also stands Z-up files upright by turning the top node, which the animation would
+ * undo, so that turn goes to the scene.
+ */
+export function keepTopMotion(top: Object3D, clips: readonly AnimationClip[]): Object3D {
+  const own = clips.flatMap((c) => c.tracks).filter((t) => { const x = t.name.slice(0, t.name.lastIndexOf('.')); return x === top.uuid || (top.name !== '' && x === top.name) })
+  if (!own.length) return top
+  const scene = new Group()
+  const { x, y, z } = top.rotation
+  if (Math.abs(x + Math.PI / 2) < 1e-6 && y === 0 && z === 0) {
+    const turn = own.find((t) => t.name.endsWith('.quaternion'))
+    const start = turn ? new Quaternion().fromArray(turn.values) : new Quaternion()
+    // A node that really lies like this starts its animation that way too.
+    if (start.angleTo(top.quaternion) > 0.1) {
+      scene.quaternion.copy(top.quaternion)
+      top.quaternion.copy(start)
+    }
+  }
+  return scene.add(top)
+}
 
 export function buildRig(root: Object3D, clips: readonly AnimationClip[] = [], known?: KnownBones): Rig {
   root.updateMatrixWorld(true)

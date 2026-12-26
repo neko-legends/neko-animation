@@ -1,4 +1,4 @@
-import { AnimationMixer, Bone, Box3, BoxGeometry, Float32BufferAttribute, Group, LoopOnce, Matrix4, Mesh, MeshBasicMaterial, Quaternion, Skeleton, SkinnedMesh, Vector3 } from 'three'
+import { AnimationClip, AnimationMixer, Bone, Box3, BoxGeometry, Float32BufferAttribute, Group, LoopOnce, Matrix4, Mesh, MeshBasicMaterial, Quaternion, QuaternionKeyframeTrack, Skeleton, SkinnedMesh, Vector3, VectorKeyframeTrack } from 'three'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
@@ -17,7 +17,7 @@ import { readName } from '../src/core/names'
 import { anchorPin, applyPose, keyLimb, reach, resetPose, swivel } from '../src/core/pose'
 import { makeSword, placeProp, seat, standUp, type Prop } from '../src/core/props'
 import { checkState, packProject, unpackProject } from '../src/core/project'
-import { buildRig, customLimb, type Limb, type Rig } from '../src/core/rig'
+import { buildRig, customLimb, keepTopMotion, type Limb, type Rig } from '../src/core/rig'
 import { borrowRest, findRest, retarget } from '../src/core/retarget'
 import { trackId, type Clip, type Pin, type Track } from '../src/core/types'
 
@@ -600,6 +600,27 @@ describe('animations from other files', () => {
     const lent = borrowRest(caught, own, findRest(own, false).rest)!
     expect(lent.p[node('LeftHand')]!.distanceTo(own.nodes[node('LeftHand')]!.restWorldP)).toBeLessThan(1e-9)
     expect(borrowRest(caught, stranger(), findRest(own, false).rest)).toBeUndefined()
+  })
+  it('keeps the travel of a top node, also in files that were made with Z up', () => {
+    for (const zUp of [false, true]) {
+      // What the FBX loader hands over: the "root" node itself, turned upright when the file is Z-up.
+      const body = makeMannequin()
+      const top = new Group().add(body)
+      top.name = 'root'
+      if (zUp) { body.rotation.x = Math.PI / 2; top.rotation.set(-Math.PI / 2, 0, 0) }
+      const go = zUp ? [0, -2, 0.5] : [0, 0.5, 2]
+      const take = new AnimationClip('go', 1, [new VectorKeyframeTrack('root.position', [0, 1], [0, 0, 0, ...go]), new QuaternionKeyframeTrack('root.quaternion', [0, 1], [0, 0, 0, 1, 0, 0, 0, 1])])
+      const from = buildRig(keepTopMotion(top, [take]), [take])
+      const { clip } = retarget(from, take, rig)
+      const hips = rig.nodes[rig.human.get('center:hips')!]!.object
+      applyPose(rig, clip, 0)
+      const start = worldPos(hips)
+      applyPose(rig, clip, 30)
+      expect(worldPos(hips).sub(start).distanceTo(v(0, 0.5, 2)), `Z up: ${zUp}`).toBeLessThan(1e-3)
+      expect(v(0, 1, 0).applyQuaternion(worldRot(hips)).y).toBeGreaterThan(0.99)
+    }
+    const still = makeMannequin()
+    expect(keepTopMotion(still, [])).toBe(still)
   })
   it('says so when nothing matches', () => {
     const box = new Group(); const b = new Bone(); b.name = 'lid'; box.add(b)

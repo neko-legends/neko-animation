@@ -9,7 +9,7 @@ import type { FbxImage } from '../core/fbx'
 import { makeMannequin } from '../core/mannequin'
 import { mergeRepeatedBones } from '../core/merge'
 import type { ModelFile } from '../core/project'
-import { buildRig, type HumanSlot, type Rig } from '../core/rig'
+import { buildRig, keepTopMotion, type HumanSlot, type Rig } from '../core/rig'
 
 export interface LoadedModel {
   readonly file: ModelFile
@@ -59,9 +59,9 @@ export async function loadModel(file: ModelFile, renderer: WebGLRenderer): Promi
   const type = extension(file.name)
   if (type === 'fbx') {
     // Textures an FBX only points to are not in the file; skip them instead of failing.
-    const root: Group = new FBXLoader(new LoadingManager()).parse(file.data, '')
-    mergeRepeatedBones(root)
-    return { file, rig: buildRig(root, root.animations), clips: root.animations, unit: Number(root.userData.unitScaleFactor) || 1, skinInScene: true }
+    const top: Group = new FBXLoader(new LoadingManager()).parse(file.data, '')
+    mergeRepeatedBones(top)
+    return { file, rig: buildRig(keepTopMotion(top, top.animations), top.animations), clips: top.animations, unit: Number(top.userData.unitScaleFactor) || 1, skinInScene: true }
   }
   if (!MODEL_TYPES.includes(type)) throw new Error(`"${file.name}" is not a model I can open. Use GLB, GLTF, VRM or FBX.`)
   const { loader, done } = gltfLoader(renderer)
