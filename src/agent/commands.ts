@@ -1,0 +1,491 @@
+import { Quaternion, Vector3 } from 'three'
+import * as C from '../core/clip'
+import { HAND_SHAPES, type HandShape } from '../core/hands'
+import { worldPos } from '../core/ik'
+import type { Limb } from '../core/rig'
+import { parseTrackId, type Ease } from '../core/types'
+import type { Editor, ExportFormat } from '../app/editor'
+import type { Look, Viewport } from '../app/viewport'
+import { inspect } from './inspect'
+
+/** What the host sends and gets back. Files travel as bytes; the host turns paths into bytes and back. */
+export interface Reply { readonly result: unknown; readonly file?: { readonly name: string; readonly data: Uint8Array }; readonly picture?: Uint8Array }
+export interface App {
+  readonly ed: Editor
+  readonly view: Viewport
+  open(name: string, data: ArrayBuffer): Promise<void>
+  baseName(): string
+}
+
+type Json = Record<string, unknown>
+interface Schema { readonly type?: string; readonly description?: string; readonly enum?: readonly unknown[]; readonly items?: Schema; readonly properties?: Record<string, Schema>; readonly additionalProperties?: Schema | boolean; readonly required?: readonly string[]; readonly minItems?: number; readonly maxItems?: number }
+interface Command {
+  readonly about: string
+  readonly args: Record<string, Schema>
+  readonly required?: readonly string[]
+  /** The host reads or writes the file at `path`. */
+  readonly file?: 'in' | 'out'
+  /** Not an edit, so it makes no undo step. */
+  readonly quiet?: boolean
+  run(app: App, args: any): unknown | Promise<unknown>
+}
+
+const num = (description: string): Schema => ({ type: 'number', description })
+const int = (description: string): Schema => ({ type: 'integer', description })
+const str = (description: string): Schema => ({ type: 'string', description })
+const yes = (description: string): Schema => ({ type: 'boolean', description })
+const one = (values: readonly string[], description: string): Schema => ({ type: 'string', enum: values, description })
+const list = (items: Schema, description: string): Schema => ({ type: 'array', items, description })
+const spot = (description: string): Schema => ({ type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: `${description} [left, up, forward] in metres, from the character's own point of view.` })
+const TURN: Schema = {
+  type: 'object', additionalProperties: false,
+  description: 'Degrees away from the resting pose. pitch + bends forward, yaw + turns to the character\'s left, roll + tilts to its left.',
+  properties: { pitch: num('+ forward'), yaw: num('+ to its left'), roll: num('+ tilts to its left') },
+}
+const FRAME = int('Frame to work on. Leave out for the current frame.')
+const PATH = str('Full path on this computer.')
+const LOOKS = ['front', 'back', 'left', 'right', 'top', 'three-quarter', 'keep'] as const
+const EASES = ['auto', 'linear', 'smooth', 'hold'] as const
+
+// ---------- finding things ----------
+
+const plain = (s: string): string => s.toLowerCase().replace(/^mixamorig\d*:/, '').replace(/[^a-z0-9]/g, '')
+
+function bone(ed: Editor, name: string): number {
+  const { rig } = ed
+  const exact = rig.byKey.get(name) ?? rig.nodes.findIndex((n) => n.label === name)
+  if (exact >= 0) return exact
+  const want = plain(name)
+  for (const [slot, i] of rig.human) if (plain(slot.replace('center:', '')) === want) return i
+  const same = rig.nodes.flatMap((n, i) => (plain(n.label) === want ? [i] : []))
+  if (same.length === 1) return same[0]!
+  const near = rig.nodes.filter((n) => plain(n.label).includes(want)).slice(0, 8).map((n) => n.label)
+  throw new Error(`No bone called "${name}". ${near.length ? `Did you mean: ${near.join(', ')}?` : 'Use bones to list them.'}`)
+}
+function limb(ed: Editor, name: string): Limb {
+  const want = plain(name)
+  const found = ed.limbs.find((l) => l.id === name || plain(l.id) === want || plain(l.label) === want)
+  if (!found) throw new Error(`No limb called "${name}". This model has: ${ed.limbs.map((l) => l.id).join(', ') || 'none; make one with ik_limb'}.`)
+  return found
+}
+
+/** Metres along the character's left, up and forward, to and from the scene. */
+const metres = (ed: Editor): number => ed.model.unit / 100
+function toScene(ed: Editor, v: readonly number[]): Vector3 {
+  return new Vector3(0, v[1]!, 0).addScaledVector(ed.rig.leftward, v[0]!).addScaledVector(ed.rig.forward, v[2]!).divideScalar(metres(ed))
+}
+export function fromScene(ed: Editor, p: Vector3): number[] {
+  return [p.dot(ed.rig.leftward), p.y, p.dot(ed.rig.forward)].map((x) => Math.round(x * metres(ed) * 1e4) / 1e4)
+}
+/** A turn in the character's own directions, as a rotation of the scene. */
+function turnOf(ed: Editor, t: { pitch?: number; yaw?: number; roll?: number }): Quaternion {
+  const about = (axis: Vector3, degrees = 0): Quaternion => new Quaternion().setFromAxisAngle(axis, (degrees * Math.PI) / 180)
+  return about(new Vector3(0, 1, 0), t.yaw).multiply(about(ed.rig.leftward, t.pitch)).multiply(about(ed.rig.forward.clone().negate(), t.roll))
+}
+function go(ed: Editor, frame: number | undefined): void {
+  if (frame === undefined) return
+  if (frame < 0 || frame > ed.clip.length) throw new Error(`Frame ${frame} is outside this animation (0 to ${ed.clip.length}). Change its length with animation first.`)
+  ed.setFrame(frame)
+}
+function target(ed: Editor, i: number, a: { to?: number[]; by?: number[]; from?: string }): Vector3 {
+  if (!a.to === !a.by) throw new Error('Give either "to" (a place) or "by" (a distance).')
+  if (a.to) return toScene(ed, a.to)
+  const start = a.from === 'rest' ? ed.rig.nodes[i]!.restWorldP.clone() : worldPos(ed.rig.nodes[i]!.object)
+  return start.add(toScene(ed, a.by!))
+}
+/** How far to swing an elbow or knee so it points as near as it can to a direction. */
+function bendAngle(ed: Editor, l: Limb, toward: Vector3): number {
+  const [a, b, c] = [l.upper, l.middle, l.end].map((i) => worldPos(ed.rig.nodes[i]!.object)) as [Vector3, Vector3, Vector3]
+  const axis = c.sub(a).normalize()
+  const now = b.sub(a).projectOnPlane(axis)
+  const want = toward.clone().projectOnPlane(axis)
+  if (now.length() < 1e-6 * ed.rig.height || want.length() < 1e-6) return 0
+  return Math.atan2(new Vector3().crossVectors(now, want).dot(axis), now.dot(want))
+}
+/** Names of the keys in a stretch of frames, for all or some bones and face shapes. */
+function keysIn(ed: Editor, a: { frames?: number[]; bones?: string[] }): Set<string> {
+  const [from, to] = a.frames ? [Math.min(...a.frames), Math.max(...a.frames)] : [0, ed.clip.length]
+  const only = a.bones && new Set(a.bones.map((b) => (ed.rig.morphs.some((m) => m.name === b) ? b : ed.rig.nodes[bone(ed, b)]!.key)))
+  return new Set(Object.entries(ed.clip.tracks).flatMap(([id, t]) => (only && !only.has(parseTrackId(id).node) ? [] : t.filter((k) => k.f >= from && k.f <= to).map((k) => C.keyName(id, k.f)))))
+}
+const count = (ed: Editor): number => Object.values(ed.clip.tracks).reduce((n, t) => n + t.length, 0)
+const mayReplace = (ed: Editor, discard: unknown): void => {
+  if (ed.dirty && !discard) throw new Error('The open animation has changes that were never saved to a file. Use save first, or pass discard: true if the person agrees to lose them.')
+}
+
+function status({ ed }: App): Json {
+  const c = ed.clip
+  return {
+    model: ed.model.file.name, height: Math.round(ed.rig.height * metres(ed) * 1000) / 1000, bones: ed.rig.nodes.length, faceShapes: ed.rig.morphs.length,
+    animation: { name: c.name, fps: c.fps, length: c.length, seconds: c.length / c.fps, loop: c.loop, keys: count(ed), keyFrames: C.keyFrames(c).length > 40 ? `${C.keyFrames(c).length} frames` : C.keyFrames(c) },
+    animations: ed.clips.map((x) => x.name), frame: ed.wholeFrame, unsaved: ed.dirty, posedButNotKeyed: ed.unkeyed,
+    limbs: ed.limbs.map((l) => ({ id: l.id, ik: ed.ikOn(l.id), at: fromScene(ed, worldPos(ed.rig.nodes[l.end]!.object)), pins: c.pins.filter((p) => p.limb === l.id).map((p) => ({ from: p.start, to: p.end ?? 'end', holdsAngle: p.lockRot, ease: p.ease })) })),
+    outOfReach: ed.missed, undo: ed.canUndo ?? null, redo: ed.canRedo ?? null,
+  }
+}
+
+// ---------- the commands ----------
+
+export const COMMANDS: Record<string, Command> = {
+  status: { about: 'What is open: the model, its animations, the current frame, where hands and feet are, and pins. Start here.', args: {}, quiet: true, run: status },
+  bones: {
+    about: 'Lists bones with their usual body names, or the names of the face shapes.', quiet: true,
+    args: { find: str('Only names containing this.'), all: yes('Also hair, cloth and accessory bones.'), face: yes('List face shapes instead.') },
+    run: ({ ed }, a) => {
+      const hit = (s: string): boolean => !a.find || s.toLowerCase().includes(String(a.find).toLowerCase())
+      if (a.face) return ed.rig.morphs.map((m) => m.name).filter(hit)
+      const slots = new Map([...ed.rig.human].map(([slot, i]) => [i, slot.replace('center:', '').replace(':', ' ')]))
+      const every = a.all || a.find || slots.size < 10
+      return ed.rig.nodes.flatMap((n, i) => (((every || slots.has(i)) && (hit(n.label) || hit(slots.get(i) ?? ''))) ? [{ bone: n.label, ...(slots.has(i) ? { body: slots.get(i) } : {}), parent: ed.rig.nodes[n.parent]?.label ?? null, at: fromScene(ed, worldPos(n.object)) }] : []))
+    },
+  },
+  open: {
+    about: 'Opens a model (GLB, GLTF, VRM, FBX) or a .nekoanim project. With no path, opens the built-in mannequin.', file: 'in', quiet: true,
+    args: { path: PATH, discard: yes('Throw away unsaved changes in the open animation.') },
+    run: async (app, a) => {
+      mayReplace(app.ed, a.discard)
+      if (a.data) await app.open(a.name, a.data)
+      else app.ed.useMannequin()
+      return status(app)
+    },
+  },
+  save: {
+    about: 'Saves everything as one .nekoanim project, with keys and pins still editable.', file: 'out', quiet: true, required: ['path'],
+    args: { path: PATH, overwrite: yes('Replace the file if it exists.') },
+    run: ({ ed, baseName }) => ({ file: { name: `${baseName()}.nekoanim`, data: ed.saveProject() }, result: { saved: true } }),
+  },
+  export: {
+    about: 'Writes a finished file for a game engine or Blender, with pins and IK baked in.', file: 'out', quiet: true, required: ['path'],
+    args: { path: PATH, format: one(['glb', 'fbx', 'fbx-motion'], 'glb keeps the original file and adds the animation (a VRM stays a VRM). fbx is the model and animation. fbx-motion is the skeleton and animation only.'), all: yes('All animations (default) or only the current one.'), overwrite: yes('Replace the file if it exists.') },
+    run: async ({ ed, baseName }, a) => {
+      const r = await ed.exportModel(a.all !== false, (a.format ?? 'glb') as ExportFormat)
+      return { file: { name: `${baseName()}-animated.${r.ext}`, data: new Uint8Array(r.data) }, result: { animations: a.all === false ? [ed.clip.name] : ed.clips.map((c) => c.name), ...(r.skippedPictures ? { picturesLeftOut: r.skippedPictures } : {}) } }
+    },
+  },
+  animation: {
+    about: 'Makes, copies, opens or deletes an animation, or changes the current one\'s name, length, speed or looping.',
+    args: { action: one(['new', 'copy', 'open', 'delete', 'change'], 'open and delete use name to find the animation. The others use it as the new name.'), name: str('Animation name.'), length: int('Last frame. 60 at 30 fps is two seconds.'), fps: int('Frames per second. Timing stays the same when this changes.'), loop: yes('Play round and round.') },
+    required: ['action'],
+    run: (app, a) => {
+      const { ed } = app
+      if (a.action === 'open' || (a.action === 'delete' && a.name)) {
+        const c = ed.clips.find((x) => x.name === a.name) ?? ed.clips.find((x) => x.id === a.name)
+        if (!c) throw new Error(`No animation called "${a.name}". There is: ${ed.clips.map((x) => x.name).join(', ')}.`)
+        if (c.id !== ed.clip.id) ed.openClip(c.id)
+      }
+      if (a.action === 'delete') ed.deleteClip()
+      if (a.action === 'new' || a.action === 'copy') ed.newClip(a.action === 'copy')
+      let clip = ed.clip
+      if (a.name && a.action !== 'open' && a.action !== 'delete') clip = { ...clip, name: String(a.name) }
+      if (a.fps !== undefined) clip = C.setFps(clip, a.fps)
+      if (a.length !== undefined) clip = C.setLength(clip, a.length)
+      if (a.loop !== undefined) clip = { ...clip, loop: a.loop }
+      ed.setClip(clip, 'Change animation')
+      if (ed.frame > ed.clip.length) ed.setFrame(ed.clip.length)
+      return status(app)
+    },
+  },
+  frame: { about: 'Goes to a frame, or plays and stops in the open window.', args: { frame: FRAME, play: yes('true plays, false stops.') }, quiet: true, run: (app, a) => { go(app.ed, a.frame); if (a.play !== undefined) app.ed.setPlaying(a.play); return { frame: app.ed.wholeFrame, playing: app.ed.playing } } },
+  turn: {
+    about: 'Turns bones and keys them: spine, chest, neck, head, shoulders, tail, ears. Angles are measured from the resting pose, in the directions the character faces, whatever the bone\'s own axes are. For arms and legs use reach.',
+    args: { frame: FRAME, bones: { type: 'object', description: 'Bone name to angles, like {"spine1": {"pitch": 15}, "head": {"yaw": -30}}.', additionalProperties: TURN }, add: yes('Add to the pose it has now instead of starting from the resting pose.') },
+    required: ['bones'],
+    run: ({ ed }, a) => {
+      go(ed, a.frame)
+      for (const [name, t] of Object.entries(a.bones as Record<string, object>)) {
+        const i = bone(ed, name)
+        const n = ed.rig.nodes[i]!
+        // As if everything above this bone were at rest, so each angle means the same in any pose.
+        const above = n.restWorldQ.clone().multiply(n.rest.q.clone().invert())
+        const local = above.clone().invert().multiply(turnOf(ed, t)).multiply(above).multiply(a.add ? n.object.quaternion : n.rest.q)
+        ed.setLocal(i, 'q', local.normalize().toArray())
+      }
+      return { frame: ed.wholeFrame, turned: Object.keys(a.bones) }
+    },
+  },
+  reach: {
+    about: 'Puts a hand or foot somewhere; the whole arm or leg follows, and it is keyed. On a pinned limb this moves the pin.',
+    args: { frame: FRAME, limb: str('left-hand, right-hand, left-foot, right-foot, or one made with ik_limb.'), to: spot('A place.'), by: spot('A distance.'), from: one(['now', 'rest'], 'Where "by" starts. Default now.'), angle: { ...TURN, description: `Angle of the hand or foot itself. Left out, a hand follows its forearm and a foot keeps its angle. ${TURN.description}` }, bend: { ...spot(''), description: 'Direction the elbow or knee should point, as [left, up, forward]. [0, -1, 0] points it down.' } },
+    required: ['limb'],
+    run: ({ ed }, a) => {
+      go(ed, a.frame)
+      const l = limb(ed, a.limb)
+      const o = ed.rig.nodes[l.end]!
+      if (!a.to && !a.by && !a.bend) throw new Error('Give "to", "by" or "bend".')
+      const at = a.to || a.by ? target(ed, l.end, a) : undefined
+      if (at) {
+        const turned = a.angle ? turnOf(ed, a.angle).multiply(o.restWorldQ) : o.object.getWorldQuaternion(new Quaternion())
+        const pin = ed.pinOf(l.id)
+        ed.keepAngle = a.angle !== undefined || l.kind !== 'arm'
+        ed.moveTip(l, at, turned)
+        if (pin && a.angle) ed.changePin(pin.id, { rot: turned.toArray() as [number, number, number, number] })
+      }
+      if (a.bend) ed.swivelLimb(l, bendAngle(ed, l, toScene(ed, a.bend)))
+      const off = at ? worldPos(o.object).distanceTo(at) * metres(ed) : 0
+      return { frame: ed.wholeFrame, at: fromScene(ed, worldPos(o.object)), ...(off > 0.002 ? { tooFarBy: Math.round(off * 1000) / 1000, advice: 'Out of reach. Move the body closer or pick a nearer place.' } : {}) }
+    },
+  },
+  move: {
+    about: 'Moves the body (hips by default) and keys it. Pinned hands and feet stay where they are, so pin the feet before a squat or a sway.',
+    args: { frame: FRAME, bone: str('hips by default.'), to: spot('A place.'), by: spot('A distance.'), from: one(['now', 'rest'], 'Where "by" starts. Default now.') },
+    run: ({ ed }, a) => {
+      go(ed, a.frame)
+      const i = bone(ed, a.bone ?? 'hips')
+      if (ed.tipLimb(i)) throw new Error('Use reach for hands and feet.')
+      if (!ed.movable(i)) throw new Error('Only the hips or a bone at the top of the skeleton can be moved. Use turn for this one.')
+      const o = ed.rig.nodes[i]!.object
+      const at = target(ed, i, a)
+      ed.setLocal(i, 'p', (o.parent ? o.parent.worldToLocal(at) : at).toArray())
+      return { frame: ed.wholeFrame, at: fromScene(ed, worldPos(o)), outOfReach: ed.missed }
+    },
+  },
+  hand: {
+    about: 'Shapes the fingers and keys them.',
+    args: { frame: FRAME, side: one(['left', 'right', 'both'], 'Which hand.'), shape: one(Object.keys(HAND_SHAPES), 'A ready-made shape.'), fingers: { type: 'object', description: 'Or your own: 0 straight, 1 closed. Fingers left out keep the shape, or are straight.', additionalProperties: false, properties: Object.fromEntries(['thumb', 'index', 'middle', 'ring', 'little'].map((f) => [f, num('0 to 1')])) } },
+    required: ['side'],
+    run: ({ ed }, a) => {
+      go(ed, a.frame)
+      if (!a.shape && !a.fingers) throw new Error('Give "shape" or "fingers".')
+      const shape = { ...HAND_SHAPES[a.shape ?? 'Open'], ...a.fingers } as HandShape
+      const sides = a.side === 'both' ? (['left', 'right'] as const) : [a.side as 'left' | 'right']
+      for (const s of sides) {
+        if (!ed.rig.human.has(`${s}:index1`)) throw new Error(`This model has no finger bones on its ${s} hand.`)
+        ed.hand(s, shape)
+      }
+      return { frame: ed.wholeFrame, shape }
+    },
+  },
+  face: {
+    about: 'Sets face shapes and keys them. List the names with bones {face: true}.', required: ['shapes'],
+    args: { frame: FRAME, shapes: { type: 'object', description: 'Shape name to strength: 0 off, 1 full.', additionalProperties: { type: 'number' } } },
+    run: ({ ed }, a) => {
+      go(ed, a.frame)
+      const names = Object.keys(a.shapes)
+      const wrong = names.filter((n) => !ed.rig.morphs.some((m) => m.name === n))
+      if (wrong.length) throw new Error(`No face shape called ${wrong.join(', ')}. ${ed.rig.morphs.length ? `Some that exist: ${ed.rig.morphs.slice(0, 30).map((m) => m.name).join(', ')}.` : 'This model has none.'}`)
+      for (const n of names) ed.setMorph(n, a.shapes[n])
+      return { frame: ed.wholeFrame, set: names }
+    },
+  },
+  pin: {
+    about: 'Holds a hand or foot exactly in place for a stretch of frames while the rest of the body moves.', required: ['limb'],
+    args: { limb: str('Which limb.'), from: int('First frame. Default the current one.'), to: int('Frame where it lets go. Leave out to hold until the end.'), at: spot('Hold it here instead of where it is now.'), hold_angle: yes('Also hold its angle. Default true.'), ease: int('Frames to ease in and out.') },
+    run: (app, a) => {
+      const { ed } = app
+      go(ed, a.from)
+      const l = limb(ed, a.limb)
+      const start = ed.wholeFrame
+      if (a.to !== undefined && a.to <= start) throw new Error('"to" has to be after "from".')
+      if (!ed.pinOf(l.id)) ed.togglePin(l)
+      const pin = ed.pinOf(l.id)!
+      if (pin.start !== start) throw new Error(`${l.id} is already pinned from frame ${pin.start}. Unpin it first.`)
+      if (a.at) ed.moveTip(l, toScene(ed, a.at))
+      ed.changePin(pin.id, { ...(a.hold_angle !== undefined ? { lockRot: a.hold_angle } : {}), ...(a.ease !== undefined ? { ease: Math.max(0, a.ease) } : {}), ...(a.to !== undefined && a.to <= ed.clip.length ? { end: a.to } : {}) })
+      if (a.to !== undefined) ed.settlePin(pin.id)
+      return { limb: l.id, from: start, to: a.to ?? 'end', at: fromScene(ed, new Vector3(...ed.clip.pins.find((p) => p.id === pin.id)!.pos)) }
+    },
+  },
+  unpin: {
+    about: 'Lets a hand or foot go from a frame on, or removes all its pins.', required: ['limb'],
+    args: { limb: str('Which limb.'), frame: FRAME, all: yes('Remove every pin of this limb.') },
+    run: ({ ed }, a) => {
+      const l = limb(ed, a.limb)
+      if (a.all) for (const p of ed.clip.pins.filter((x) => x.limb === l.id)) ed.deletePin(p.id)
+      else {
+        go(ed, a.frame)
+        if (!ed.pinOf(l.id)) throw new Error(`${l.id} is not pinned on frame ${ed.wholeFrame}.`)
+        ed.togglePin(l)
+      }
+      return { limb: l.id, pins: ed.clip.pins.filter((p) => p.limb === l.id).map((p) => [p.start, p.end ?? 'end']) }
+    },
+  },
+  pose: {
+    about: 'Works on the whole pose: copy it to other frames, flip it left to right, go back to the resting pose, or key it as it is.', required: ['action'],
+    args: { action: one(['copy', 'copy-flipped', 'flip', 'left-to-right', 'right-to-left', 'rest', 'key'], 'copy and copy-flipped need "to".'), frame: FRAME, to: list({ type: 'integer' }, 'Frames to copy to. For a loop, copy frame 0 to the last frame.') },
+    run: ({ ed }, a) => {
+      go(ed, a.frame)
+      if (a.action === 'copy' || a.action === 'copy-flipped') {
+        if (!a.to?.length) throw new Error('Give the frames to copy to in "to".')
+        ed.copyPose()
+        for (const f of a.to) {
+          go(ed, f)
+          ed.pastePose()
+          if (a.action === 'copy-flipped') ed.mirror('swap')
+        }
+      } else if (a.action === 'rest') ed.restPose()
+      else if (a.action === 'key') ed.keyPose()
+      else ed.mirror(a.action === 'flip' ? 'swap' : a.action === 'left-to-right' ? 'toRight' : 'toLeft')
+      return { frame: ed.wholeFrame, keyFrames: C.keyFrames(ed.clip) }
+    },
+  },
+  keys: {
+    about: 'Lists, deletes, moves or copies keys, or changes how they ease.', required: ['action'],
+    args: { action: one(['list', 'delete', 'move', 'copy', 'ease'], 'What to do.'), frames: { ...list({ type: 'integer' }, 'First and last frame, like [10, 30]. Default all.'), minItems: 1, maxItems: 2 }, bones: list({ type: 'string' }, 'Only these bones or face shapes.'), by: int('move: how many frames later (minus is earlier).'), to: int('copy: frame where the copy starts.'), ease: one(EASES, 'auto flows through, smooth stops softly, linear is even, hold jumps at the next key.') },
+    run: ({ ed }, a) => {
+      const names = keysIn(ed, a)
+      if (a.action === 'list') {
+        const out: Record<string, string> = {}
+        for (const n of names) {
+          const { id, f } = C.parseKeyName(n)
+          const { node, channel } = parseTrackId(id)
+          const label = `${ed.rig.nodes[ed.rig.byKey.get(node) ?? -1]?.label ?? node} ${{ q: 'turn', p: 'move', s: 'size', w: 'face' }[channel]}`
+          out[label] = out[label] ? `${out[label]} ${f}` : String(f)
+        }
+        return out
+      }
+      if (!names.size) throw new Error('There are no keys there.')
+      ed.selectKeys(names)
+      if (a.action === 'delete') ed.deleteSelectedKeys()
+      else if (a.action === 'move') {
+        if (!a.by) throw new Error('Give "by".')
+        ed.moveSelectedKeys(a.by, ed.clip, names)
+      } else if (a.action === 'ease') {
+        if (!a.ease) throw new Error('Give "ease".')
+        ed.easeSelectedKeys(a.ease as Ease)
+      } else {
+        if (a.to === undefined) throw new Error('Give "to".')
+        ed.copySelectedKeys()
+        go(ed, a.to)
+        ed.pasteKeys()
+      }
+      ed.selectKeys(new Set())
+      return { keys: names.size, keyFrames: C.keyFrames(ed.clip) }
+    },
+  },
+  tidy: {
+    about: 'simplify removes keys that are not needed while keeping the motion, which makes an imported animation editable. close-loop makes the last frame match the first.', required: ['action'],
+    args: { action: one(['simplify', 'close-loop'], 'What to do.') },
+    run: ({ ed }, a) => { if (a.action === 'simplify') return ed.simplify(); ed.closeLoop(); return { done: true } },
+  },
+  ik: { about: 'Turns IK on or off for a limb in the window. reach works either way.', args: { limb: str('Which limb.'), on: yes('On or off.') }, required: ['limb', 'on'], run: ({ ed }, a) => { const l = limb(ed, a.limb); if (ed.ikOn(l.id) !== a.on) ed.toggleIk(l.id); return { limb: l.id, on: ed.ikOn(l.id) } } },
+  ik_limb: {
+    about: 'Makes any bone the tip of its own limb, for tails, wings and animal legs. Then reach and pin work on it.', args: { bone: str('The tip.'), on: yes('false removes it again.') }, required: ['bone'],
+    run: ({ ed }, a) => {
+      const i = bone(ed, a.bone)
+      const id = `custom:${ed.rig.nodes[i]!.key}`
+      if (ed.limbs.some((l) => l.id === id) !== (a.on !== false) && !ed.toggleCustomLimb(i)) throw new Error('That bone needs two bones above it.')
+      return { limbs: ed.limbs.map((l) => l.id) }
+    },
+  },
+  view: {
+    about: 'Changes what the person sees in the window: camera, bones, ghosts, trail, the selected bone.', quiet: true,
+    args: { look: one(LOOKS, 'Camera.'), bones: yes('Bones and handles.'), body: yes('The model.'), ghosts: yes('Poses before and after.'), trail: yes('Path of the selected bone.'), select: str('Select this bone; an empty text selects nothing.'), auto_key: yes('Key every change the person makes.'), keep_angle: yes('Hands and feet keep their angle while the person drags them.') },
+    run: ({ ed, view }, a) => {
+      if (a.look) view.look(a.look as Look)
+      const { bones: b, body, ghosts, trail } = a
+      ed.setView(Object.fromEntries(Object.entries({ bones: b, mesh: body, ghosts, trail }).filter(([, v]) => v !== undefined)))
+      if (a.select !== undefined) ed.select(a.select ? bone(ed, a.select) : -1)
+      if (a.auto_key !== undefined) ed.autoKey = a.auto_key
+      if (a.keep_angle !== undefined) ed.keepAngle = a.keep_angle
+      ed.emit('view')
+      return { ...ed.view, autoKey: ed.autoKey, keepAngle: ed.keepAngle }
+    },
+  },
+  picture: {
+    about: 'Shows you the animation: one sheet with every frame you ask for, from every side you ask for, all with the same camera. Look before you call something finished.', quiet: true, file: 'out',
+    args: { frames: list({ type: 'integer' }, 'Frames to show. Default six spread over the animation.'), from: list(one(LOOKS.slice(0, 6), ''), 'Sides. Default front and left. left is the character\'s own left.'), close: str('Zoom in on this bone, like head or left hand.'), size: int('Width of each picture in pixels, 128 to 1024. Default 320.'), path: PATH, overwrite: yes('Replace the file if it exists.') },
+    run: async ({ ed, view }, a) => {
+      const n = ed.clip.length
+      const frames: number[] = a.frames?.length ? a.frames : [...new Set([0, 1, 2, 3, 4, 5].map((k) => Math.round((k * n) / 5)))]
+      const looks: Look[] = a.from?.length ? a.from : ['front', 'left']
+      if (frames.length * looks.length > 48) throw new Error('That is more than 48 pictures. Ask for fewer frames or sides.')
+      const wrong = frames.find((f) => f < 0 || f > n)
+      if (wrong !== undefined) throw new Error(`Frame ${wrong} is outside this animation (0 to ${n}).`)
+      const png = await view.sheet(frames, looks, Math.max(128, Math.min(1024, a.size ?? 320)), a.close === undefined ? undefined : bone(ed, a.close))
+      return { picture: png, ...(a.path ? { file: { name: 'picture.png', data: png } } : {}), result: { frames, from: looks, layout: frames.length === 1 ? 'Sides from left to right.' : 'One row for each side, frames from left to right.' } }
+    },
+  },
+  check: {
+    about: 'Measures the animation: feet that slide or sink into the floor, pins out of reach, sudden jumps, and a loop that does not meet. Use it with picture.', quiet: true, args: {},
+    run: ({ ed }) => {
+      const out = inspect(ed.rig, ed.clip, ed.limbs, metres(ed))
+      ed.emit('frame')
+      return out
+    },
+  },
+  undo: { about: 'Undoes the last changes. Every command is one step, and so is a batch.', args: { steps: int('How many. Default 1.') }, quiet: true, run: ({ ed }, a) => { for (let k = 0; k < (a.steps ?? 1); k++) ed.undo(); return { nextUndo: ed.canUndo ?? null, nextRedo: ed.canRedo ?? null } } },
+  redo: { about: 'Does undone changes again.', args: { steps: int('How many. Default 1.') }, quiet: true, run: ({ ed }, a) => { for (let k = 0; k < (a.steps ?? 1); k++) ed.redo(); return { nextUndo: ed.canUndo ?? null, nextRedo: ed.canRedo ?? null } } },
+  batch: {
+    about: 'Runs several editing commands as one undo step. If one fails, none of them count. Best for posing many frames at once.', required: ['steps'],
+    args: { steps: list({ type: 'object', required: ['do'], properties: { do: str('Command name.') }, additionalProperties: true }, 'Like [{"do": "move", "frame": 10, "by": [0, -0.2, 0]}, {"do": "turn", "frame": 10, "bones": {"head": {"pitch": 10}}}].') },
+    run: async (app, a) => {
+      const results: unknown[] = []
+      for (const [k, step] of (a.steps as Json[]).entries()) {
+        const { do: name, ...args } = step
+        const c = COMMANDS[String(name)]
+        if (!c || c.quiet || name === 'batch') throw new Error(`Step ${k + 1}: "${name}" cannot be used in a batch. Use: ${Object.keys(COMMANDS).filter((n) => !COMMANDS[n]!.quiet && n !== 'batch').join(', ')}.`)
+        try {
+          checkArgs(String(name), args)
+          results.push(await c.run(app, args))
+        } catch (e) {
+          throw new Error(`Step ${k + 1} (${name}): ${e instanceof Error ? e.message : e} Nothing was changed.`)
+        }
+      }
+      return { steps: results.length, results: results.length > 12 ? results.filter((r) => r && typeof r === 'object' && ('tooFarBy' in r || (r as { outOfReach?: unknown[] }).outOfReach?.length)) : results }
+    },
+  },
+}
+
+// ---------- calling them ----------
+
+function fits(s: Schema, v: unknown, where: string): void {
+  const bad = (want: string): never => { throw new Error(`${where} should be ${want}.`) }
+  if (s.enum && !s.enum.includes(v)) bad(`one of: ${s.enum.join(', ')}`)
+  if (s.type === 'integer' && !Number.isInteger(v)) bad('a whole number')
+  if (s.type === 'number' && !Number.isFinite(v)) bad('a number')
+  if (s.type === 'string' && typeof v !== 'string') bad('text')
+  if (s.type === 'boolean' && typeof v !== 'boolean') bad('true or false')
+  if (s.type === 'array') {
+    if (!Array.isArray(v)) return bad('a list')
+    if (v.length < (s.minItems ?? 0) || v.length > (s.maxItems ?? Infinity)) bad(`a list of ${s.minItems === s.maxItems ? s.minItems : `${s.minItems ?? 0} to ${s.maxItems}`}`)
+    v.forEach((x, k) => fits(s.items ?? {}, x, `${where}[${k}]`))
+  }
+  if (s.type === 'object') {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return bad('an object')
+    for (const r of s.required ?? []) if (!(r in v)) throw new Error(`${where} needs "${r}".`)
+    for (const [k, x] of Object.entries(v)) {
+      const inner = s.properties?.[k] ?? s.additionalProperties
+      if (inner === false || inner === undefined) throw new Error(`${where} does not know "${k}". It knows: ${Object.keys(s.properties ?? {}).join(', ') || 'nothing'}.`)
+      if (inner !== true) fits(inner, x, `${where}.${k}`)
+    }
+  }
+}
+const schemaOf = (c: Command): Schema => ({ type: 'object', properties: c.args, additionalProperties: false, ...(c.required ? { required: c.required } : {}) })
+function checkArgs(name: string, args: Json): void { fits(schemaOf(COMMANDS[name]!), args, name) }
+
+/** The list an AI gets, in the form MCP uses. */
+export const tools = () => Object.entries(COMMANDS).map(([name, c]) => ({ name, description: c.about, inputSchema: schemaOf(c), file: c.file ?? null }))
+
+let queue: Promise<unknown> = Promise.resolve()
+/** Runs one command. Calls wait for each other, and each edit becomes one undo step. */
+export function call(app: App, name: string, args: Json = {}): Promise<Reply> {
+  const job = queue.then(async (): Promise<Reply> => {
+    const c = COMMANDS[name]
+    if (!c) throw new Error(`There is no command called "${name}". There is: ${Object.keys(COMMANDS).join(', ')}.`)
+    const { data, name: fileName, ...plainArgs } = args
+    checkArgs(name, c.file === 'in' ? plainArgs : args)
+    const { ed } = app
+    const wrap = (r: unknown): Reply => (r && typeof r === 'object' && ('file' in r || 'picture' in r) ? (r as Reply) : { result: r })
+    if (c.quiet) return wrap(await c.run(app, c.file === 'in' ? { ...plainArgs, data, name: fileName } : args))
+    const [autoKey, keepAngle] = [ed.autoKey, ed.keepAngle]
+    // Someone may be in the middle of dragging something in the window.
+    while (ed.dragging) await new Promise((done) => setTimeout(done, 50))
+    ed.setPlaying(false)
+    ed.autoKey = true
+    ed.keepAngle = true
+    ed.beginDrag(name === 'batch' ? `${(args.steps as unknown[]).length} changes by AI` : `${name[0]!.toUpperCase()}${name.slice(1).replace('_', ' ')} by AI`)
+    try {
+      const r = await c.run(app, args)
+      ed.endDrag()
+      return wrap(r)
+    } catch (e) {
+      ed.cancelDrag()
+      throw e
+    } finally {
+      ed.autoKey = autoKey
+      ed.keepAngle = keepAngle
+    }
+  })
+  queue = job.catch(() => undefined)
+  return job
+}

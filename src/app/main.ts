@@ -1,5 +1,6 @@
 import '../style.css'
 import { checkState } from '../core/project'
+import { call, tools, type App } from '../agent/commands'
 import { css, download, h, icon, toast } from './dom'
 import { Editor, type ExportFormat } from './editor'
 import { extension, MODEL_TYPES } from './load'
@@ -8,7 +9,11 @@ import { forget, keepModel, keepState, lastSession } from './store'
 import { Timeline } from './timeline'
 import { Viewport } from './viewport'
 
-interface Desktop { theme(): Promise<Record<string, string> | null>; onTheme(fn: () => void): void }
+interface Desktop {
+  theme(): Promise<Record<string, string> | null>
+  onTheme(fn: () => void): void
+  onAgent(fn: (name: string, args: Record<string, unknown>) => Promise<unknown>): void
+}
 const desktop = (window as unknown as { nekoDesktop?: Desktop }).nekoDesktop
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T
 
@@ -34,13 +39,15 @@ const say = (e: unknown): void => toast(e instanceof Error ? e.message : String(
 /** Opening something else replaces the work on screen, so ask first if it was never saved to a file. */
 const mayReplace = (): boolean => !ed.dirty || window.confirm('Your animation has changes that are not saved to a file. Open something else anyway?')
 
+async function openData(name: string, data: ArrayBuffer): Promise<void> {
+  if (extension(name) === 'nekoanim') await ed.openProject(new Uint8Array(data), view.renderer)
+  else await ed.openModel(name, data, view.renderer)
+}
 async function openFile(file: File): Promise<void> {
   if (!mayReplace()) return
   document.body.classList.add('busy')
   try {
-    const data = await file.arrayBuffer()
-    if (extension(file.name) === 'nekoanim') await ed.openProject(new Uint8Array(data), view.renderer)
-    else await ed.openModel(file.name, data, view.renderer)
+    await openData(file.name, await file.arrayBuffer())
     const n = ed.limbs.length
     toast(`${file.name}: ${ed.rig.nodes.length} bones, ${n === 4 ? 'both hands and both feet found' : n ? `${n} hands and feet found` : 'no hands or feet found by name'}.`)
   } catch (e) {
@@ -270,4 +277,21 @@ await Promise.all([restore(), applyTheme()])
 timeline.fit()
 requestAnimationFrame(loop)
 document.body.classList.add('ready')
-;(window as unknown as Record<string, unknown>).nekoAnimation = { ed, view, css }
+// ---------- AI assistants ----------
+
+const agentApp: App = { ed, view, open: openData, baseName }
+const ask = async (name: string, args?: Record<string, unknown>) => {
+  const reply = await call(agentApp, name, args)
+  if (name === 'save') ed.markSaved()
+  return reply
+}
+;(window as unknown as Record<string, unknown>).nekoAnimation = { ed, view, css, tools: tools(), call: ask }
+desktop?.onAgent(async (name, args) => {
+  if (name === ' tools') return { result: tools() }
+  if (name === ' hello') { toast('An AI assistant is connected. You can keep working, and Undo works on its changes too.'); return { result: true } }
+  try {
+    return await ask(name, args)
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) }
+  }
+})

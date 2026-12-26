@@ -28,6 +28,25 @@ Install it from [Neko Legends Control Center](https://github.com/neko-legends/ne
 
 `npm run build` makes a plain static site in `dist/` that works from any folder on any web host.
 
+## AI assistants
+
+An AI can use the whole app, not only a part of it: open and export files, pose, IK, pins, hands, faces, keys, easing, several animations, undo. It can also **look** at its work (`picture` gives one sheet of the frames and sides it asks for) and **measure** it (`check` finds feet that slide or sink, pins out of reach, jumps, and loops that do not meet).
+
+If Neko Animation is open, the AI works in that window. You watch, keep working, and every change it makes is one Undo. If it is closed, the AI gets a hidden window of its own.
+
+```sh
+# MCP, for Claude Code and others. Use the AppImage, or bin/neko-animation.mjs from a clone.
+claude mcp add neko-animation -- /path/to/Neko-Animation.AppImage --mcp
+
+# Or one command at a time
+bin/neko-animation.mjs --call status
+bin/neko-animation.mjs --call turn '{"frame": 10, "bones": {"head": {"yaw": 30}}}'
+```
+
+A single `--call` with the app closed starts and ends with nothing open, so use it with the window open, or use MCP. Over SSH, `bin/neko-animation.mjs` works without a screen; with the AppImage, add `--ozone-platform=headless`.
+
+Only programs running as you can connect. Files are never replaced unless the AI says `overwrite: true`, and unsaved work is never thrown away unless it says `discard: true`.
+
 ## Shortcuts
 
 | Key | |
@@ -61,12 +80,12 @@ npm install
 npm run dev       # http://127.0.0.1:5188
 npm test          # curves, IK, pins, rig detection, export
 npm run build
-npm run e2e       # real mouse and keyboard in Chromium; needs a build
+npm run e2e       # real mouse and keyboard in Chromium, then the desktop app over MCP; needs a build
 npm run desktop   # the desktop window
 npm run dist      # release/Neko-Animation_<version>_amd64.AppImage
 ```
 
-`src/core` is the animation engine and has no user interface in it. `src/app` is the editor. `electron` is the desktop window.
+`src/core` is the animation engine and has no user interface in it. `src/app` is the editor. `src/agent` is the list of commands an AI can use. `electron` is the desktop window.
 
 `node test/e2e/models.mjs [--fbx] <out folder> <models…>` tries your own characters: it squats each one with pinned feet, exports it, opens the export and measures how far the feet slide. With `--fbx` it keeps the FBX and writes where every bone should be, for checking the file in Blender or Unity.
 

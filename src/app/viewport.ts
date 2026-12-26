@@ -12,6 +12,8 @@ import type { Limb, Rig } from '../core/rig'
 import { css, fitCanvas, h } from './dom'
 import type { Editor } from './editor'
 
+export type Look = 'front' | 'back' | 'left' | 'right' | 'top' | 'three-quarter' | 'keep'
+
 const HANDLE = 13
 const JOINT = 9
 
@@ -131,12 +133,14 @@ export class Viewport {
     this.look('three-quarter')
   }
 
-  look(from: 'front' | 'back' | 'left' | 'right' | 'top' | 'three-quarter' | 'keep'): void {
+  look(from: Look): void {
     const { rig } = this.ed
     const box = new Box3()
     for (const n of rig.nodes) box.expandByPoint(worldPos(n.object))
-    const center = box.getCenter(new Vector3())
-    const size = Math.max(rig.height, box.getSize(new Vector3()).length() * 0.7)
+    this.aimAt(box.getCenter(new Vector3()), Math.max(rig.height, box.getSize(new Vector3()).length() * 0.7), from)
+  }
+  private aimAt(center: Vector3, size: number, from: Look): void {
+    const { rig } = this.ed
     const [f, l, u] = [rig.forward, rig.leftward, new Vector3(0, 1, 0)]
     const dir =
       from === 'keep' ? this.camera.position.clone().sub(this.orbit.target)
@@ -153,6 +157,68 @@ export class Viewport {
     this.camera.updateProjectionMatrix()
     this.orbit.update()
     this.stale = true
+  }
+
+  /** Frames side by side with one steady camera, one row for each side. The window itself does not change. */
+  async sheet(frames: readonly number[], looks: readonly Look[], size: number, close?: number): Promise<Uint8Array> {
+    const { ed } = this
+    const { rig } = ed
+    const pose = (f: number): void => { applyPose(rig, ed.clip, f, { limbs: ed.limbs }) }
+    const box = new Box3()
+    for (const f of frames) {
+      pose(f)
+      if (close === undefined) for (const n of rig.nodes) box.expandByPoint(worldPos(n.object))
+    }
+    const wide = close !== undefined
+    const ht = Math.round(size * (wide ? 1 : 1.25))
+    const out = document.createElement('canvas')
+    // One frame from several sides reads best side by side.
+    const across = frames.length === 1
+    out.width = size * (across ? looks.length : frames.length)
+    out.height = ht * (across ? 1 : looks.length)
+    const ctx = out.getContext('2d')!
+    const gl = this.renderer.getContext()
+    const pixels = new Uint8Array(size * ht * 4)
+    const row4 = size * 4
+    const saved = { at: this.camera.position.clone(), target: this.orbit.target.clone(), near: this.camera.near, far: this.camera.far, min: this.orbit.minDistance, max: this.orbit.maxDistance }
+    const extras = [this.gizmo.getHelper(), ...this.ghosts.map((g) => g.root)]
+    const seen = extras.map((o) => o.visible)
+    try {
+      for (const o of extras) o.visible = false
+      for (const m of rig.meshes) m.visible = true
+      this.renderer.setPixelRatio(1)
+      this.renderer.setSize(size, ht, false)
+      this.camera.aspect = size / ht
+      looks.forEach((from, side) => frames.forEach((f, n) => {
+        const [k, row] = across ? [side, 0] : [n, side]
+        pose(f)
+        const span = box.getSize(new Vector3())
+        // The view is taller than wide, so width counts for more.
+        if (close === undefined) this.aimAt(box.getCenter(new Vector3()), Math.max(span.y * 1.12, Math.hypot(span.x, span.z) * 1.15, rig.height * 0.9) * 0.86, from)
+        else this.aimAt(worldPos(rig.nodes[close]!.object), rig.height * 0.2, from)
+        this.renderer.render(this.scene, this.camera)
+        // Read straight from the renderer: a hidden window never shows its canvas.
+        gl.readPixels(0, 0, size, ht, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+        const image = ctx.createImageData(size, ht)
+        for (let y = 0; y < ht; y++) image.data.set(pixels.subarray((ht - 1 - y) * row4, (ht - y) * row4), y * row4)
+        ctx.putImageData(image, k * size, row * ht)
+        ctx.font = '600 13px system-ui, sans-serif'
+        ctx.fillStyle = css('--text') || '#fff'
+        ctx.fillText(`${f}  ${from}`, k * size + 8, row * ht + 18)
+      }))
+    } finally {
+      extras.forEach((o, k) => { o.visible = seen[k]! })
+      this.camera.position.copy(saved.at)
+      Object.assign(this.camera, { near: saved.near, far: saved.far })
+      Object.assign(this.orbit, { minDistance: saved.min, maxDistance: saved.max })
+      this.orbit.target.copy(saved.target)
+      this.orbit.update()
+      ed.refresh()
+      this.resize()
+    }
+    const blob = await new Promise<Blob | null>((done) => out.toBlob(done, 'image/png'))
+    if (!blob) throw new Error('The picture could not be made.')
+    return new Uint8Array(await blob.arrayBuffer())
   }
 
   private resize(): void {

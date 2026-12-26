@@ -106,6 +106,16 @@ export class Editor {
     this.future = []
     this.emit('doc')
   }
+  /** Puts everything back as it was at `beginDrag`. */
+  cancelDrag(): void {
+    const d = this.drag
+    this.drag = undefined
+    if (!d || d.doc === this.doc) return
+    this.doc = d.doc
+    this.frame = Math.min(this.frame, this.clip.length)
+    this.emit('doc')
+  }
+  get dragging(): boolean { return this.drag !== undefined }
   undo(): void { this.step(this.past, this.future) }
   redo(): void { this.step(this.future, this.past) }
   private step(from: Step[], to: Step[]): void {
