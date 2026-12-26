@@ -18,12 +18,13 @@ export interface App {
 }
 
 type Json = Record<string, unknown>
+interface InFile { readonly name: string; readonly data: ArrayBuffer }
 interface Schema { readonly type?: string; readonly description?: string; readonly enum?: readonly unknown[]; readonly items?: Schema; readonly properties?: Record<string, Schema>; readonly additionalProperties?: Schema | boolean; readonly required?: readonly string[]; readonly minItems?: number; readonly maxItems?: number }
 interface Command {
   readonly about: string
   readonly args: Record<string, Schema>
   readonly required?: readonly string[]
-  /** The host reads or writes the file at `path`. */
+  /** The host reads the files at `path` or `paths` into `files`, or writes the one at `path`. */
   readonly file?: 'in' | 'out'
   /** Not an edit, so it makes no undo step. */
   readonly quiet?: boolean
@@ -118,7 +119,7 @@ function status({ ed }: App): Json {
   return {
     model: ed.model.file.name, height: Math.round(ed.rig.height * metres(ed) * 1000) / 1000, bones: ed.rig.nodes.length, faceShapes: ed.rig.morphs.length,
     animation: { name: c.name, fps: c.fps, length: c.length, seconds: c.length / c.fps, loop: c.loop, keys: count(ed), keyFrames: C.keyFrames(c).length > 40 ? `${C.keyFrames(c).length} frames` : C.keyFrames(c) },
-    animations: ed.clips.map((x) => x.name), frame: ed.wholeFrame, unsaved: ed.dirty, posedButNotKeyed: ed.unkeyed,
+    animations: ed.clips.map((x) => x.name), props: ed.props.map((p) => p.name), frame: ed.wholeFrame, unsaved: ed.dirty, posedButNotKeyed: ed.unkeyed,
     limbs: ed.limbs.map((l) => ({ id: l.id, ik: ed.ikOn(l.id), at: fromScene(ed, worldPos(ed.rig.nodes[l.end]!.object)), pins: c.pins.filter((p) => p.limb === l.id).map((p) => ({ from: p.start, to: p.end ?? 'end', holdsAngle: p.lockRot, ease: p.ease })) })),
     outOfReach: ed.missed, undo: ed.canUndo ?? null, redo: ed.canRedo ?? null,
   }
@@ -144,9 +145,46 @@ export const COMMANDS: Record<string, Command> = {
     args: { path: PATH, discard: yes('Throw away unsaved changes in the open animation.') },
     run: async (app, a) => {
       mayReplace(app.ed, a.discard)
-      if (a.data) await app.open(a.name, a.data)
+      const [f] = (a.files ?? []) as InFile[]
+      if (f) await app.open(f.name, f.data)
       else app.ed.useMannequin()
       return status(app)
+    },
+  },
+  import: {
+    about: 'Adds animations from other files (FBX, GLB, VRM) to the open character. They may be made for a different skeleton: names, size and proportions are matched for you, and standing feet stay standing. Look at the result with picture.', file: 'in', required: ['paths'],
+    args: { paths: { ...list({ type: 'string' }, 'Full paths. Files from one pack go together: if some have no resting pose, include the pack\'s T-pose file.'), minItems: 1, maxItems: 200 }, in_place: yes('Take out the travel along the floor, for a game that moves the character itself.') },
+    run: async ({ ed, view }, a) => {
+      if (!a.files) throw new Error('import cannot be used inside a batch.')
+      const r = await ed.importAnimations(a.files, view.renderer)
+      if (!r.names.length) throw new Error(r.failed.map((f) => `${f.file}: ${f.why}`).join(' '))
+      if (a.in_place) {
+        for (const c of ed.clips.filter((x) => r.names.includes(x.name))) { ed.openClip(c.id); ed.stayInPlace() }
+        ed.openClip(ed.clips.find((x) => x.name === r.names[0])!.id)
+      }
+      return { added: r.names, open: ed.clip.name, length: ed.clip.length, fps: ed.clip.fps, ...(r.failed.length ? { failed: r.failed } : {}), ...(r.unsure.length ? { noRestingPose: r.unsure, advice: 'These have no resting pose, so the body may lean or bend wrong. Check with picture. If so, import them again together with a T-pose file from the same pack.' } : {}) }
+    },
+  },
+  prop: {
+    about: 'Puts something in a hand or on another bone: the built-in sword, or a GLB or FBX model without bones. It is exported with the character. In a hand, up is along the handle past the thumb and forward is where the knuckles point.', file: 'in', required: ['action'],
+    args: {
+      action: one(['add', 'change', 'remove', 'list'], 'add without path gives the sword.'), path: PATH, name: str('Which prop, for change and remove.'), bone: str('Default right hand.'),
+      at: spot('Shift from where it sits by itself. In a hand:'), turn: { ...TURN, description: 'Degrees: pitch + tips it forward past the knuckles, yaw + rolls it in the hand, roll + tilts it sideways.' }, size: num('1 is as made.'), grip: yes('Close the fingers around it for the whole of the open animation.'),
+    },
+    run: async ({ ed, view }, a) => {
+      if (a.path && !a.files) throw new Error('A prop from a file cannot be added inside a batch. Use prop on its own.')
+      const all = () => ed.props.map((p) => ({ name: p.name, bone: ed.rig.nodes[ed.rig.byKey.get(p.bone)!]!.label, at: p.at, turn: { pitch: p.turn[0], yaw: p.turn[1], roll: -p.turn[2] }, size: p.size }))
+      if (a.action === 'list') return all()
+      if (a.size !== undefined && a.size <= 0) throw new Error('size has to be more than 0.')
+      const found = a.action === 'add' ? await ed.addProp(bone(ed, a.bone ?? 'right hand'), a.files?.[0], view.renderer) : ed.props.find((p) => p.name === a.name) ?? (a.name === undefined && ed.props.length === 1 ? ed.props[0] : undefined)
+      if (!found) throw new Error(`No prop called "${a.name ?? ''}". There is: ${ed.props.map((p) => p.name).join(', ') || 'none'}.`)
+      if (a.action === 'remove') ed.removeProp(found.id)
+      else ed.changeProp(found.id, {
+        ...(a.at ? { at: a.at } : {}), ...(a.size !== undefined ? { size: a.size } : {}), ...(a.action === 'change' && a.bone ? { bone: ed.rig.nodes[bone(ed, a.bone)]!.key } : {}),
+        ...(a.turn ? { turn: [a.turn.pitch ?? 0, a.turn.yaw ?? 0, -(a.turn.roll ?? 0)] as [number, number, number] } : {}),
+      })
+      if (a.grip && a.action !== 'remove' && !ed.gripProp(found.id)) throw new Error('It is not in a hand with finger bones, so there is nothing to close.')
+      return all()
     },
   },
   save: {
@@ -353,9 +391,9 @@ export const COMMANDS: Record<string, Command> = {
     },
   },
   tidy: {
-    about: 'simplify removes keys that are not needed while keeping the motion, which makes an imported animation editable. close-loop makes the last frame match the first.', required: ['action'],
-    args: { action: one(['simplify', 'close-loop'], 'What to do.') },
-    run: ({ ed }, a) => { if (a.action === 'simplify') return ed.simplify(); ed.closeLoop(); return { done: true } },
+    about: 'simplify removes keys that are not needed while keeping the motion, which makes an imported animation editable. close-loop makes the last frame match the first. in-place takes out the travel along the floor.', required: ['action'],
+    args: { action: one(['simplify', 'close-loop', 'in-place'], 'What to do.') },
+    run: ({ ed }, a) => { if (a.action === 'simplify') return ed.simplify(); if (a.action === 'in-place') return { changed: ed.stayInPlace() }; ed.closeLoop(); return { done: true } },
   },
   ik: { about: 'Turns IK on or off for a limb in the window. reach works either way.', args: { limb: str('Which limb.'), on: yes('On or off.') }, required: ['limb', 'on'], run: ({ ed }, a) => { const l = limb(ed, a.limb); if (ed.ikOn(l.id) !== a.on) ed.toggleIk(l.id); return { limb: l.id, on: ed.ikOn(l.id) } } },
   ik_limb: {
@@ -369,11 +407,11 @@ export const COMMANDS: Record<string, Command> = {
   },
   view: {
     about: 'Changes what the person sees in the window: camera, bones, ghosts, trail, the selected bone.', quiet: true,
-    args: { look: one(LOOKS, 'Camera.'), bones: yes('Bones and handles.'), body: yes('The model.'), ghosts: yes('Poses before and after.'), trail: yes('Path of the selected bone.'), select: str('Select this bone; an empty text selects nothing.'), auto_key: yes('Key every change the person makes.'), keep_angle: yes('Hands and feet keep their angle while the person drags them.') },
+    args: { look: one(LOOKS, 'Camera.'), bones: yes('Bones and handles.'), body: yes('The model.'), ghosts: yes('Poses before and after.'), trail: yes('Path of the selected bone.'), follow: yes('Camera moves along with a character that travels.'), select: str('Select this bone; an empty text selects nothing.'), auto_key: yes('Key every change the person makes.'), keep_angle: yes('Hands and feet keep their angle while the person drags them.') },
     run: ({ ed, view }, a) => {
       if (a.look) view.look(a.look as Look)
-      const { bones: b, body, ghosts, trail } = a
-      ed.setView(Object.fromEntries(Object.entries({ bones: b, mesh: body, ghosts, trail }).filter(([, v]) => v !== undefined)))
+      const { bones: b, body, ghosts, trail, follow } = a
+      ed.setView(Object.fromEntries(Object.entries({ bones: b, mesh: body, ghosts, trail, follow }).filter(([, v]) => v !== undefined)))
       if (a.select !== undefined) ed.select(a.select ? bone(ed, a.select) : -1)
       if (a.auto_key !== undefined) ed.autoKey = a.auto_key
       if (a.keep_angle !== undefined) ed.keepAngle = a.keep_angle
@@ -462,11 +500,11 @@ export function call(app: App, name: string, args: Json = {}): Promise<Reply> {
   const job = queue.then(async (): Promise<Reply> => {
     const c = COMMANDS[name]
     if (!c) throw new Error(`There is no command called "${name}". There is: ${Object.keys(COMMANDS).join(', ')}.`)
-    const { data, name: fileName, ...plainArgs } = args
-    checkArgs(name, c.file === 'in' ? plainArgs : args)
+    const { files, ...plainArgs } = args
+    checkArgs(name, plainArgs)
     const { ed } = app
     const wrap = (r: unknown): Reply => (r && typeof r === 'object' && ('file' in r || 'picture' in r) ? (r as Reply) : { result: r })
-    if (c.quiet) return wrap(await c.run(app, c.file === 'in' ? { ...plainArgs, data, name: fileName } : args))
+    if (c.quiet) return wrap(await c.run(app, args))
     const [autoKey, keepAngle] = [ed.autoKey, ed.keepAngle]
     // Someone may be in the middle of dragging something in the window.
     while (ed.dragging) await new Promise((done) => setTimeout(done, 50))

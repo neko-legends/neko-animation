@@ -1,17 +1,19 @@
-import { Quaternion, Vector3, type Texture, type WebGLRenderer } from 'three'
+import { Group, Quaternion, Vector3, type Mesh, type Object3D, type Texture, type WebGLRenderer } from 'three'
 import { bakeForFile, bakeForThree, importClip } from '../core/bake'
 import * as C from '../core/clip'
 import { reduceTrack } from '../core/curve'
 import type { FbxImage } from '../core/fbx'
-import { injectAnimations } from '../core/glb'
+import { attachGlb, injectAnimations } from '../core/glb'
 import { HAND_SHAPES, handPose, type HandShape } from '../core/hands'
 import { worldPos, worldRot } from '../core/ik'
 import { mirrorPose } from '../core/mirror'
 import { anchorPin, applyPose, keyLimb, reach, readChannel, restValue, swivel } from '../core/pose'
-import { packProject, unpackProject, type ModelFile, type ProjectState } from '../core/project'
+import { packProject, unpackProject, type ModelFile, type ProjectState, type PropFiles } from '../core/project'
+import { BUILT_IN, makeSword, placeProp, seat, standUp, type Prop } from '../core/props'
+import { borrowRest, findRest, retarget } from '../core/retarget'
 import { customLimb, type Limb } from '../core/rig'
 import { newId, trackId, type Channel, type Clip, type Ease, type Pin } from '../core/types'
-import { loadModel, mannequinModel, type LoadedModel } from './load'
+import { loadModel, loadProp, mannequinModel, type LoadedModel } from './load'
 import { pictureOf } from './picture'
 
 /** 'fbx-motion' is the skeleton and its animation without the model. */
@@ -24,6 +26,14 @@ interface Doc {
   readonly active: string
   readonly ik: ReadonlySet<string>
   readonly customTips: readonly string[]
+  readonly props: readonly Prop[]
+}
+/** What came out of adding animations from other files. */
+export interface Imported {
+  readonly names: readonly string[]
+  /** Files with no resting pose to compare with, so the body may lean or bend wrong. */
+  readonly unsure: readonly string[]
+  readonly failed: readonly { readonly file: string; readonly why: string }[]
 }
 interface Step { readonly doc: Doc; readonly label: string }
 
@@ -39,7 +49,7 @@ export class Editor {
   autoKey = true
   keepAngle = true
   selectedKeys: ReadonlySet<string> = new Set()
-  view = { bones: true, trail: false, ghosts: false, mesh: true }
+  view = { follow: true, bones: true, trail: false, ghosts: false, mesh: true }
   /** Limbs whose pin is out of reach right now. */
   missed: string[] = []
   dirty = false
@@ -52,15 +62,22 @@ export class Editor {
   private limbCache: { tips: readonly string[]; model: LoadedModel; limbs: readonly Limb[] } | undefined
   private copiedKeys: C.CopiedKeys | undefined
   private copiedPose: Map<string, readonly number[]> | undefined
+  /** Files of the props, and what they look like. */
+  private propFiles: PropFiles = new Map()
+  private propModels = new Map<string, Object3D>([[BUILT_IN, makeSword()]])
+  private held = new Map<string, { prop: Prop; object: Object3D }>()
   private listeners = new Set<(e: EditorEvent) => void>()
 
   constructor() {
     const clip = demoClip(this.model)
-    this.doc = { clips: [clip], active: clip.id, ik: new Set(this.model.rig.limbs.map((l) => l.id)), customTips: [] }
+    this.doc = { clips: [clip], active: clip.id, ik: new Set(this.model.rig.limbs.map((l) => l.id)), customTips: [], props: [] }
   }
 
   on(fn: (e: EditorEvent) => void): void { this.listeners.add(fn) }
-  emit(e: EditorEvent): void { for (const fn of this.listeners) fn(e) }
+  emit(e: EditorEvent): void {
+    if (e === 'doc' || e === 'model') this.hangProps()
+    for (const fn of this.listeners) fn(e)
+  }
 
   get rig() { return this.model.rig }
   get clips(): readonly Clip[] { return this.doc.clips }
@@ -449,6 +466,23 @@ export class Editor {
     for (const [id, t] of Object.entries(clip.tracks)) if (t.length > 1) clip = C.withTrack(clip, id, C.writeKey(clip, id, clip.length, t[0]!.f === 0 ? t[0]!.v : t.at(-1)!.v).tracks[id])
     this.setClip(clip, 'Match end to start')
   }
+  /** Walks on the spot: takes out the steady travel along the floor and keeps the sway. */
+  stayInPlace(): boolean {
+    const moving = this.rig.human.get('center:hips') ?? this.rig.nodes.findIndex((n) => this.clip.tracks[trackId(n.key, 'p')])
+    const node = this.rig.nodes[moving]
+    const track = node && this.clip.tracks[trackId(node.key, 'p')]
+    if (!node || !track) return false
+    const at = (f: number): Vector3 => { applyPose(this.rig, this.clip, f, { limbs: this.limbs, ignorePins: true }); return worldPos(node.object) }
+    const trip = at(this.clip.length).sub(at(0)).setY(0)
+    const parent = node.object.parent
+    // The same trip, measured the way this bone's own place is.
+    const local = parent ? parent.worldToLocal(trip.clone()).sub(parent.worldToLocal(new Vector3())) : trip
+    this.refresh()
+    if (trip.length() < this.rig.height * 1e-4) return false
+    const keys = track.map((k) => ({ ...k, v: [local.x, local.y, local.z].map((d, c) => k.v[c]! - (d * k.f) / this.clip.length) }))
+    this.setClip(C.withTrack(this.clip, trackId(node.key, 'p'), keys), 'Stay in place')
+    return true
+  }
   /** Fewer keys, same motion: within about half a degree and a few millimetres. */
   simplify(): { before: number; after: number } {
     const count = (c: Clip): number => Object.values(c.tracks).reduce((n, t) => n + t.length, 0)
@@ -465,14 +499,141 @@ export class Editor {
     return { before, after: count(this.clip) }
   }
 
+  // ---------- props ----------
+
+  get props(): readonly Prop[] { return this.doc.props }
+  private get metre(): number { return 100 / this.model.unit }
+
+  /** Hangs something on a bone: the built-in sword, or a model from a file. */
+  async addProp(bone: number, file: { name: string; data: ArrayBuffer } | undefined, renderer: WebGLRenderer): Promise<Prop> {
+    let source = BUILT_IN
+    if (file) {
+      const look = await loadProp(file.name, file.data, renderer)
+      const clean = file.name.replace(/[/\\]/g, '_')
+      source = clean
+      for (let n = 2; this.propModels.has(source); n++) source = `${n}-${clean}`
+      this.propModels.set(source, look)
+      this.propFiles = new Map([...this.propFiles, [source, file.data]])
+    }
+    const wanted = file ? file.name.replace(/\.[^.]+$/, '') : 'Sword'
+    let name = wanted
+    for (let n = 2; this.props.some((p) => p.name === name); n++) name = `${wanted} ${n}`
+    const prop: Prop = { id: newId('prop'), name, bone: this.rig.nodes[bone]!.key, source, at: [0, 0, 0], turn: [0, 0, 0], size: 1 }
+    this.commit({ ...this.doc, props: [...this.props, prop] }, `Add ${name}`)
+    return prop
+  }
+  changeProp(id: string, change: Partial<Omit<Prop, 'id' | 'source'>>): void {
+    const now = this.props.find((p) => p.id === id)
+    if (now) this.commit({ ...this.doc, props: this.props.map((p) => (p === now ? { ...p, ...change } : p)) }, `Change ${now.name}`)
+  }
+  /** Closes the fingers around what the hand holds, for the whole animation. False when it is not in a hand. */
+  gripProp(id: string): boolean {
+    const p = this.props.find((x) => x.id === id)
+    const i = p && this.rig.byKey.get(p.bone)
+    const side = (['left', 'right'] as const).find((s) => i !== undefined && this.rig.human.get(`${s}:hand`) === i)
+    const pose = side && handPose(this.rig, side, HAND_SHAPES.Grip!)
+    if (!pose?.size) return false
+    let clip = this.clip
+    for (const [k, q] of pose) clip = C.withTrack(clip, trackId(this.rig.nodes[k]!.key, 'q'), [{ f: 0, v: q.toArray(), e: 'auto' }])
+    this.setClip(clip, 'Close hand')
+    return true
+  }
+  get propObjects(): readonly Object3D[] { return [...this.held.values()].map((h) => h.object) }
+  removeProp(id: string): void { this.commit({ ...this.doc, props: this.props.filter((p) => p.id !== id) }, 'Remove prop') }
+
+  /** Makes the scene match the list of props. */
+  private hangProps(): void {
+    for (const [id, h] of this.held) {
+      const p = this.props.find((x) => x.id === id)
+      if (p?.bone === h.prop.bone) continue
+      h.object.removeFromParent()
+      this.held.delete(id)
+    }
+    for (const prop of this.props) {
+      const now = this.held.get(prop.id)
+      if (now?.prop === prop) continue
+      let object = now?.object
+      const look = this.propModels.get(prop.source)
+      const i = this.rig.byKey.get(prop.bone)
+      if (!object) {
+        if (!look || i === undefined) continue
+        object = new Group()
+        object.add(prop.source !== BUILT_IN && seat(this.rig, i).hand ? standUp(look.clone()) : look.clone())
+        object.traverse((o) => { if ((o as Mesh).isMesh) Object.assign(o, { frustumCulled: false, castShadow: true, receiveShadow: true }) })
+      }
+      object.name = prop.name
+      placeProp(this.rig, prop, object, this.metre)
+      this.held.set(prop.id, { prop, object })
+    }
+  }
+  /** The model's own file with the props added to it. */
+  private async withProps(file: ArrayBuffer, nodeOf: NonNullable<LoadedModel['nodeOf']>): Promise<ArrayBuffer> {
+    if (!this.held.size) return file
+    const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js')
+    let out = file
+    for (const { object } of this.held.values()) {
+      const node = nodeOf(object.parent!)
+      if (node === undefined) continue
+      out = attachGlb(out, (await new GLTFExporter().parseAsync(object.clone(), { binary: true, trs: true })) as ArrayBuffer, node)
+    }
+    return out
+  }
+
+  // ---------- animations from other files ----------
+
+  /** Adds the animations of other files to this character, whatever skeleton they were made for. */
+  async importAnimations(files: readonly { name: string; data: ArrayBuffer }[], renderer: WebGLRenderer): Promise<Imported> {
+    const failed: { file: string; why: string }[] = []
+    const opened: { name: string; model: LoadedModel; rest: ReturnType<typeof findRest> }[] = []
+    for (const file of files) {
+      try {
+        const model = await loadModel(file, renderer)
+        opened.push({ name: file.name, model, rest: findRest(model.rig, model.skinInScene === true) })
+      } catch (e) {
+        failed.push({ file: file.name, why: e instanceof Error ? e.message : String(e) })
+      }
+    }
+    const to = findRest(this.rig, this.model.skinInScene === true)
+    // A file that starts in the middle of a move can use the resting pose of another with the same bones.
+    const helpers = [...opened.filter((o) => o.rest.good).map((o) => ({ rig: o.model.rig, rest: o.rest.rest })), ...(to.good ? [{ rig: this.rig, rest: to.rest }] : [])]
+    const taken = new Set(this.clips.map((c) => c.name))
+    const [added, unsure]: [Clip[], string[]] = [[], []]
+    for (const { name, model, rest } of opened) {
+      const base = name.replace(/\.[^.]+$/, '')
+      const clips = model.clips.filter((c) => c.duration > 0)
+      try {
+        if (!clips.length) throw new Error(files.length > 1 ? 'There is no animation in it.' : `There is no animation in "${name}".`)
+        const own = rest.good ? rest.rest : helpers.map((h) => borrowRest(model.rig, h.rig, h.rest)).find((r) => r !== undefined)
+        for (const c of clips) {
+          const r = retarget(model.rig, c, this.rig, { fromRest: own ?? rest.rest, toRest: to.rest })
+          // One take per file is usually called "Take 001", which says nothing.
+          const wanted = clips.length === 1 ? base : c.name || base
+          let title = wanted
+          for (let n = 2; taken.has(title); n++) title = `${wanted} ${n}`
+          taken.add(title)
+          added.push({ ...r.clip, name: title })
+        }
+        if (!own) unsure.push(name)
+      } catch (e) {
+        failed.push({ file: name, why: e instanceof Error ? e.message : String(e) })
+      }
+    }
+    if (added.length) this.switchTo([...this.clips, ...added], added[0]!.id, added.length === 1 ? 'Import animation' : `Import ${added.length} animations`)
+    else this.emit('frame')
+    return { names: added.map((c) => c.name), unsure, failed }
+  }
+
   // ---------- files ----------
 
   async openModel(name: string, data: ArrayBuffer, renderer: WebGLRenderer): Promise<void> {
-    this.useModel(await loadModel({ name, data }, renderer))
+    this.openLoaded(await loadModel({ name, data }, renderer))
   }
+  openLoaded(model: LoadedModel): void { this.useModel(model) }
   useMannequin(): void { this.useModel(mannequinModel()) }
-  private useModel(model: LoadedModel, state?: ProjectState): void {
+  private useModel(model: LoadedModel, state?: ProjectState, files: PropFiles = new Map()): void {
     this.playing = false
+    this.held.clear()
+    this.propFiles = files
     this.model = model
     const clips = state?.clips ?? model.clips.filter((c) => c.duration > 0).map((c) => importClip(model.rig, c))
     const list = clips.length ? clips : [C.emptyClip('Animation 1')]
@@ -481,6 +642,7 @@ export class Editor {
       active: state?.active ?? list[0]!.id,
       ik: new Set(state?.ik ?? model.rig.limbs.map((l) => l.id)),
       customTips: state?.customTips ?? [],
+      props: state?.props.filter((p) => model.rig.byKey.has(p.bone)) ?? [],
     }
     this.past = []
     this.future = []
@@ -491,16 +653,20 @@ export class Editor {
     this.dirty = false
     this.emit('model')
   }
-  snapshot(): ProjectState { return { clips: this.doc.clips, active: this.doc.active, ik: [...this.doc.ik], customTips: this.doc.customTips } }
-  saveProject(): Uint8Array { return packProject(this.snapshot(), this.model.file) }
+  snapshot(): ProjectState { return { clips: this.doc.clips, active: this.doc.active, ik: [...this.doc.ik], customTips: this.doc.customTips, props: this.doc.props } }
+  get files(): PropFiles { return this.propFiles }
+  saveProject(): Uint8Array { return packProject(this.snapshot(), this.model.file, this.propFiles) }
   markSaved(): void { this.dirty = false; this.emit('saved') }
   async openProject(data: Uint8Array, renderer: WebGLRenderer): Promise<void> {
-    const { state, model } = unpackProject(data)
-    this.useModel(await loadModel(model, renderer), state)
+    const { state, model, files } = unpackProject(data)
+    await this.restore(model, state, files, renderer)
   }
 
-  async restore(file: ModelFile, state: ProjectState, renderer: WebGLRenderer): Promise<void> {
-    this.useModel(await loadModel(file, renderer), state)
+  async restore(file: ModelFile, state: ProjectState, files: PropFiles, renderer: WebGLRenderer): Promise<void> {
+    const model = await loadModel(file, renderer)
+    const looks = await Promise.all([...files].map(async ([name, bytes]) => [name, await loadProp(name, bytes, renderer)] as const))
+    this.propModels = new Map([[BUILT_IN, this.propModels.get(BUILT_IN)!], ...looks])
+    this.useModel(model, state, files)
   }
 
   /** The model with its animations, ready for a game engine or another program. */
@@ -520,7 +686,7 @@ export class Editor {
         return { data, ext: 'fbx', lossless: false, skippedPictures }
       }
       if (model.nodeOf && model.file.data) {
-        const data = injectAnimations(model.file.data, clips.map((c) => bakeForFile(rig, c, limbs, model.nodeOf!)))
+        const data = injectAnimations(await this.withProps(model.file.data, model.nodeOf), clips.map((c) => bakeForFile(rig, c, limbs, model.nodeOf!)))
         return { data, ext: model.file.name.toLowerCase().endsWith('.vrm') ? 'vrm' : 'glb', lossless: true, skippedPictures: 0 }
       }
       const animations = clips.map((c) => bakeForThree(rig, c, limbs)).filter((c) => c.tracks.length)

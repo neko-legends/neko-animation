@@ -1,5 +1,5 @@
 import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm'
-import { LoadingManager, type AnimationClip, type Group, type Object3D, type Texture, type WebGLRenderer } from 'three'
+import { Group, LoadingManager, type AnimationClip, type Mesh, type Object3D, type SkinnedMesh, type Texture, type WebGLRenderer } from 'three'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
@@ -21,6 +21,8 @@ export interface LoadedModel {
   /** Centimetres in one unit of this model. */
   readonly unit: number
   /** A texture's picture exactly as it is stored in the file, when that can be used elsewhere. */
+  /** The skin is measured in the scene itself, so it shows the resting pose (FBX). */
+  readonly skinInScene?: boolean
   readonly storedImage?: (t: Texture) => Promise<FbxImage | undefined>
 }
 
@@ -59,12 +61,10 @@ export async function loadModel(file: ModelFile, renderer: WebGLRenderer): Promi
     // Textures an FBX only points to are not in the file; skip them instead of failing.
     const root: Group = new FBXLoader(new LoadingManager()).parse(file.data, '')
     mergeRepeatedBones(root)
-    return { file, rig: buildRig(root, root.animations), clips: root.animations, unit: Number(root.userData.unitScaleFactor) || 1 }
+    return { file, rig: buildRig(root, root.animations), clips: root.animations, unit: Number(root.userData.unitScaleFactor) || 1, skinInScene: true }
   }
   if (!MODEL_TYPES.includes(type)) throw new Error(`"${file.name}" is not a model I can open. Use GLB, GLTF, VRM or FBX.`)
-  const draco = new DRACOLoader()
-  const ktx2 = new KTX2Loader().detectSupport(renderer)
-  const loader = new GLTFLoader().setDRACOLoader(draco).setKTX2Loader(ktx2).setMeshoptDecoder(MeshoptDecoder)
+  const { loader, done } = gltfLoader(renderer)
   loader.register((parser) => new VRMLoaderPlugin(parser, { autoUpdateHumanBones: false }))
   try {
     const gltf = await loader.parseAsync(file.data, '')
@@ -99,7 +99,32 @@ export async function loadModel(file: ModelFile, renderer: WebGLRenderer): Promi
     if (/Failed to (load|fetch)|Unable to load|URL/i.test(text) && type === 'gltf') throw new Error('This .gltf keeps its data in separate files. Please export it as one .glb file.')
     throw e
   } finally {
-    draco.dispose()
-    ktx2.dispose()
+    done()
   }
+}
+
+function gltfLoader(renderer: WebGLRenderer): { loader: GLTFLoader; done: () => void } {
+  const draco = new DRACOLoader()
+  const ktx2 = new KTX2Loader().detectSupport(renderer)
+  return { loader: new GLTFLoader().setDRACOLoader(draco).setKTX2Loader(ktx2).setMeshoptDecoder(MeshoptDecoder), done: () => { draco.dispose(); ktx2.dispose() } }
+}
+
+/** A sword, hat or other thing without a skeleton of its own, in metres. */
+export async function loadProp(name: string, data: ArrayBuffer, renderer: WebGLRenderer): Promise<Object3D> {
+  const type = extension(name)
+  const out = new Group()
+  if (type === 'fbx') {
+    const root = new FBXLoader(new LoadingManager()).parse(data, '')
+    out.scale.setScalar((Number(root.userData.unitScaleFactor) || 1) / 100)
+    out.add(root)
+  } else if (type === 'glb' || type === 'gltf') {
+    const { loader, done } = gltfLoader(renderer)
+    try { out.add((await loader.parseAsync(data, '')).scene) } finally { done() }
+  } else throw new Error(`"${name}" cannot be held. Use a GLB or FBX model.`)
+  const [meshes, extra]: [Mesh[], Object3D[]] = [[], []]
+  out.traverse((o) => { if ((o as Mesh).isMesh) meshes.push(o as Mesh); else if ((o as { isLight?: boolean }).isLight || (o as { isCamera?: boolean }).isCamera) extra.push(o) })
+  for (const o of extra) o.removeFromParent()
+  if (!meshes.length) throw new Error(`There is nothing to see in "${name}".`)
+  if (meshes.some((m) => (m as SkinnedMesh).isSkinnedMesh)) throw new Error(`"${name}" has a skeleton of its own, so it cannot be held. Use a model without bones.`)
+  return out
 }

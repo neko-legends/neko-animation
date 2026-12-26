@@ -91,6 +91,17 @@ await check('saves, exports and never overwrites by accident', async () => {
   assert.equal(fs.readFileSync(fbx.path).subarray(0, 18).toString(), 'Kaydara FBX Binary')
   assert.deepEqual(fs.readdirSync(tmp).filter((f) => f.endsWith('.part')), [])
 })
+await check('imports motion made elsewhere and exports it with a sword', async () => {
+  const motion = await a.use('export', { path: path.join(tmp, 'motion.fbx'), format: 'fbx-motion' })
+  const r = await a.use('import', { paths: [motion.path] })
+  assert.equal(r.open, 'Squat and wave 2', JSON.stringify(r))
+  assert.match((await a.use('import', { paths: ['/nowhere.fbx'] })).error, /no file/)
+  assert.equal((await a.use('prop', { action: 'add', grip: true, turn: { pitch: 10 } }))[0].turn.pitch, 10)
+  assert.match((await a.use('prop', { action: 'change', name: 'axe' })).error, /There is: Sword/)
+  assert.match((await a.use('batch', { steps: [{ do: 'prop', action: 'add', path: '/x.glb' }] })).error, /inside a batch/)
+  assert.deepEqual((await a.use('status')).props, ['Sword'])
+  assert.ok((await a.use('export', { path: path.join(tmp, 'armed.fbx'), format: 'fbx' })).bytes > (await a.use('export', { path: path.join(tmp, 'bare.fbx'), format: 'fbx-motion' })).bytes)
+})
 await a.close()
 
 const win = start([`--user-data-dir=${path.join(tmp, 'profile')}`], 'ignore')

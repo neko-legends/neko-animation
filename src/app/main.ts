@@ -3,7 +3,7 @@ import { checkState } from '../core/project'
 import { call, tools, type App } from '../agent/commands'
 import { css, download, h, icon, toast } from './dom'
 import { Editor, type ExportFormat } from './editor'
-import { extension, MODEL_TYPES } from './load'
+import { extension, loadModel, MODEL_TYPES } from './load'
 import { leftPanel, rightPanel, transport } from './panels'
 import { forget, keepModel, keepState, lastSession } from './store'
 import { Timeline } from './timeline'
@@ -56,6 +56,53 @@ async function openFile(file: File): Promise<void> {
     document.body.classList.remove('busy')
   }
 }
+/** Adds the animations in these files to the character on screen. */
+async function importFiles(files: readonly File[]): Promise<void> {
+  document.body.classList.add('busy')
+  try {
+    const r = await ed.importAnimations(await Promise.all(files.map(async (f) => ({ name: f.name, data: await f.arrayBuffer() }))), view.renderer)
+    const [bad] = r.failed
+    const added = r.names.length === 1 ? `Added “${r.names[0]}”` : `Added ${r.names.length} animations`
+    if (bad) toast(`${r.names.length ? `${added}, but not ${r.failed.length} of the files. ` : ''}${bad.file}: ${bad.why}`, true)
+    else if (r.unsure.length) toast(`${added}. ${r.unsure[0]} has no resting pose, so the body may lean or bend wrong. Import it together with a T-pose file from the same pack.`, true)
+    else toast(`${added}.`)
+  } catch (e) {
+    say(e)
+  } finally {
+    document.body.classList.remove('busy')
+  }
+}
+/** Asks what to do with a file that could be more than one thing. */
+function choose(title: string, text: string, options: readonly (readonly [string, () => void])[]): void {
+  const d = h('dialog', { id: 'choose' }, h('h1', {}, title), h('p', {}, text),
+    h('div', { class: 'row' }, ...options.map(([label, fn], k) => h('button', { type: 'button', class: k ? '' : 'primary', onclick: () => { d.close(); fn() } }, label)), h('button', { type: 'button', onclick: () => d.close() }, 'Cancel')))
+  d.addEventListener('close', () => d.remove())
+  document.body.append(d)
+  d.showModal()
+}
+/** Works out what a dropped file is for. */
+async function dropped(files: readonly File[]): Promise<void> {
+  const file = files[0]!
+  if (files.length > 1) return importFiles(files)
+  if (!MODEL_TYPES.includes(extension(file.name))) return openFile(file)
+  document.body.classList.add('busy')
+  try {
+    const data = await file.arrayBuffer()
+    const model = await loadModel({ name: file.name, data }, view.renderer).catch((e: unknown) => {
+      if (/no skeleton/.test(String(e))) return undefined
+      throw e
+    })
+    const open = (): void => void openFile(file)
+    if (!model) choose(file.name, 'This model has no skeleton, so it cannot be animated, but your character can hold it.', [['Put it in the right hand', () => void ed.addProp(ed.rig.human.get('right:hand') ?? 0, { name: file.name, data }, view.renderer).catch(say)]])
+    else if (!model.clips.some((c) => c.duration > 0)) open()
+    else if (!model.rig.root.getObjectByProperty('isMesh', true)) await importFiles(files)
+    else choose(file.name, 'This file has a character and an animation in it.', [[`Add the animation to ${baseName()}`, () => void importFiles(files)], ['Open the character', open]])
+  } catch (e) {
+    say(e)
+  } finally {
+    document.body.classList.remove('busy')
+  }
+}
 function saveProject(): void {
   download(ed.saveProject() as Uint8Array<ArrayBuffer>, `${baseName()}.nekoanim`)
   ed.markSaved()
@@ -83,6 +130,11 @@ function topBar(): void {
     pick.value = ''
     if (f) void openFile(f)
   } })
+  const more = h('input', { type: 'file', id: 'import', hidden: true, multiple: true, accept: MODEL_TYPES.map((x) => `.${x}`).join(','), onchange: () => {
+    const files = [...(more.files ?? [])]
+    more.value = ''
+    if (files.length) void importFiles(files)
+  } })
   const clips = h('select', { 'aria-label': 'Animation', title: 'Animation', onchange: () => ed.openClip(clips.value) })
   const name = h('input', { type: 'text', 'aria-label': 'Animation name', title: 'Rename this animation', onchange: () => ed.setClip({ ...ed.clip, name: name.value.trim() || 'Animation' }, 'Rename') })
   name.addEventListener('keydown', (e) => { if (e.key === 'Enter') name.blur() })
@@ -94,8 +146,8 @@ function topBar(): void {
   const last = localStorage.getItem('export-format')
   if (last && [...format.options].some((o) => o.value === last)) format.value = last
   $('top').append(
-    h('strong', { class: 'brand' }, 'Neko Animation'), pick,
-    h('div', { class: 'group' }, b('Open', 'Open a model or a project (Ctrl+O). You can also drop a file anywhere.', () => pick.click()), b('Mannequin', 'Start with the built-in character', () => { if (mayReplace()) ed.useMannequin() }), b('Save', 'Save the animation and model as one project file (Ctrl+S)', saveProject)),
+    h('strong', { class: 'brand' }, 'Neko Animation'), pick, more,
+    h('div', { class: 'group' }, b('Open', 'Open a model or a project (Ctrl+O). You can also drop a file anywhere.', () => pick.click()), b('Import', 'Add animations from FBX, GLB or VRM files to this character (Ctrl+I). The files can be made for a different skeleton.', () => more.click()), b('Mannequin', 'Start with the built-in character', () => { if (mayReplace()) ed.useMannequin() }), b('Save', 'Save the animation and model as one project file (Ctrl+S)', saveProject)),
     h('div', { class: 'group' }, undo, redo),
     h('div', { class: 'group' }, clips, name, b('New', 'New empty animation', () => ed.newClip(false)), b('Duplicate', 'Copy this animation', () => ed.newClip(true)), b('Delete', 'Delete this animation', () => ed.deleteClip())),
     h('div', { class: 'space' }),
@@ -121,7 +173,7 @@ function viewBar(): void {
   const looks = [['Front', 'front', '1'], ['Side', 'left', '3'], ['Back', 'back', '4'], ['Top', 'top', '7'], ['Fit', 'keep', 'F']] as const
   for (const [label, from, key] of looks) bar.append(h('button', { type: 'button', title: `${label} (${key})`, onclick: () => view.look(from) }, label))
   bar.append(h('span', { class: 'gap' }))
-  for (const [label, key, title] of [['Bones', 'bones', 'Show bones and handles (B)'], ['Body', 'mesh', 'Show the model itself'], ['Ghosts', 'ghosts', 'See the previous key (pink) and next key (green) behind the pose (G)'], ['Trail', 'trail', 'Draw the path of the selected bone (T)']] as const) {
+  for (const [label, key, title] of [['Bones', 'bones', 'Show bones and handles (B)'], ['Body', 'mesh', 'Show the model itself'], ['Follow', 'follow', 'The camera moves along with a character that travels'], ['Ghosts', 'ghosts', 'See the previous key (pink) and next key (green) behind the pose (G)'], ['Trail', 'trail', 'Draw the path of the selected bone (T)']] as const) {
     const el = h('button', { type: 'button', class: 'toggle', title, onclick: () => ed.setView({ [key]: !ed.view[key] }) }, label)
     const run = (): void => el.setAttribute('aria-pressed', String(ed.view[key]))
     ed.on(run)
@@ -134,7 +186,7 @@ function viewBar(): void {
 function helpDialog(): void {
   const keys: [string, string][] = [
     ['Space', 'Play or pause'], ['← →', 'One frame back or forward (Shift: ten)'], [', .', 'Previous or next key'], ['Home End', 'First or last frame'],
-    ['K', 'Save the whole pose (Shift+K: only the selected bone)'], ['W E', 'Move or rotate'], ['I', 'IK on or off for the selected limb'], ['P', 'Pin or let go of the selected hand or foot'],
+    ['Ctrl+I', 'Import animations from other files'], ['K', 'Save the whole pose (Shift+K: only the selected bone)'], ['W E', 'Move or rotate'], ['I', 'IK on or off for the selected limb'], ['P', 'Pin or let go of the selected hand or foot'],
     ['Del', 'Delete the selected keys'], ['Ctrl+C Ctrl+V', 'Copy and paste keys, or the whole pose if no keys are selected'], ['Ctrl+Z Ctrl+Shift+Z', 'Undo and redo'],
     ['B G T', 'Bones, ghosts, trail'], ['1 3 4 7 F', 'Front, side, back, top, fit'], ['Ctrl+wheel', 'Zoom the timeline'],
   ]
@@ -144,6 +196,7 @@ function helpDialog(): void {
       h('li', {}, 'Go to a frame on the timeline and pose the character. Each change is saved there as a key.'),
       h('li', {}, 'Drag a square handle to move a hand or foot. With ', h('b', {}, 'IK'), ' on, the whole arm or leg follows. Drag a knee or elbow to swing it.'),
       h('li', {}, h('b', {}, 'Pin'), ' a foot and it stays exactly there while you move the body. Go to a later frame and press Pin again to let go. Drag the ends of the bar in the timeline to change when.'),
+      h('li', {}, h('b', {}, 'Import'), ' adds animations from other files to this character, even when they were made for a different skeleton. Under Props you can put a sword or your own model in a hand.'),
       h('li', {}, 'Export gives you the model with its animations as GLB or FBX, for Unity, Unreal, Godot, Blender or the web. “FBX, animation only” leaves the model out, for a character your game already has.')),
     h('table', {}, ...keys.map(([k, t]) => h('tr', {}, h('th', {}, ...k.split(' ').flatMap((x) => [h('kbd', {}, x), ' '])), h('td', {}, t)))))
   d.addEventListener('click', (e) => { if (e.target === d) d.close() })
@@ -155,8 +208,8 @@ function helpDialog(): void {
 for (const type of ['dragover', 'drop'] as const) {
   window.addEventListener(type, (e) => {
     e.preventDefault()
-    const file = e.dataTransfer?.files[0]
-    if (type === 'drop' && file) void openFile(file)
+    const files = [...(e.dataTransfer?.files ?? [])]
+    if (type === 'drop' && files.length) void dropped(files)
   })
 }
 
@@ -167,6 +220,7 @@ window.addEventListener('keydown', (e) => {
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
   if (($('help') as HTMLDialogElement).open) return
   if (cmd && key === 's') { e.preventDefault(); saveProject(); return }
+  if (cmd && key === 'i') { e.preventDefault(); $('import').click(); return }
   if (cmd && key === 'o') { e.preventDefault(); $('file').click(); return }
   if (typing) return
   if (cmd) {
@@ -216,8 +270,8 @@ const fresh = new URLSearchParams(location.search).has('fresh')
 ed.on((e) => {
   if (fresh || (e !== 'doc' && e !== 'model')) return
   clearTimeout(saveTimer)
-  if (e === 'model') modelKept = keepModel(ed.model.file, ed.snapshot()).catch(() => undefined)
-  else saveTimer = window.setTimeout(() => { modelKept.then(() => keepState(ed.snapshot())).catch(() => undefined) }, 800)
+  if (e === 'model') modelKept = keepModel(ed.model.file, ed.snapshot(), ed.files).catch(() => undefined)
+  else saveTimer = window.setTimeout(() => { modelKept.then(() => keepState(ed.snapshot(), ed.files)).catch(() => undefined) }, 800)
 })
 /** The built-in character is only stored once there is something of yours to keep. */
 let modelKept: Promise<unknown> = Promise.resolve()
@@ -225,11 +279,11 @@ async function restore(): Promise<void> {
   if (fresh) return
   const last = await lastSession().catch(() => undefined)
   if (!last) {
-    modelKept = keepModel(ed.model.file, ed.snapshot())
+    modelKept = keepModel(ed.model.file, ed.snapshot(), ed.files)
     return
   }
   try {
-    await ed.restore(last.model, checkState(last.state as Record<string, unknown>), view.renderer)
+    await ed.restore(last.model, checkState(last.state as Record<string, unknown>), last.files, view.renderer)
   } catch (e) {
     await forget().catch(() => undefined)
     say(e)
@@ -256,7 +310,7 @@ async function applyTheme(): Promise<void> {
 desktop?.onTheme(() => void applyTheme())
 
 leftPanel(ed, $('left'))
-rightPanel(ed, $('right'))
+rightPanel(ed, $('right'), (bone, file) => ed.addProp(bone, file, view.renderer))
 transport(ed, $('transport'), () => timeline.fit())
 topBar()
 viewBar()

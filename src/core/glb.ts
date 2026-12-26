@@ -116,6 +116,43 @@ export function injectAnimations(file: ArrayBuffer, animations: readonly BakedAn
   return writeGlb(next, all)
 }
 
+type Loose = Record<string, any>
+
+/** Hangs everything in one GLB under a node of another, like a sword in a hand. The first file stays as it was. */
+export function attachGlb(file: ArrayBuffer, part: ArrayBuffer, parent: number): ArrayBuffer {
+  const [a, b] = [readGlb(file), readGlb(part)]
+  const [into, add] = [a.json as Loose, structuredClone(b.json) as Loose]
+  const next: Loose = { ...into }
+  const start = (list: string): number => (into[list] as unknown[] | undefined)?.length ?? 0
+  const shift = (o: Loose, key: string, list: string): void => { if (typeof o[key] === 'number') o[key] += start(list) }
+  const base = Math.ceil(a.bin.length / 4) * 4
+  for (const v of add.bufferViews ?? []) { v.buffer = 0; v.byteOffset = (v.byteOffset ?? 0) + base }
+  for (const x of add.accessors ?? []) {
+    shift(x, 'bufferView', 'bufferViews')
+    if (x.sparse) for (const s of [x.sparse.indices, x.sparse.values]) shift(s, 'bufferView', 'bufferViews')
+  }
+  for (const x of add.images ?? []) shift(x, 'bufferView', 'bufferViews')
+  for (const x of add.textures ?? []) { shift(x, 'source', 'images'); shift(x, 'sampler', 'samplers') }
+  // In a material only pictures are numbered, whatever extension they belong to.
+  const pictures = (o: Loose): void => { for (const v of Object.values(o)) if (v && typeof v === 'object') { shift(v, 'index', 'textures'); pictures(v) } }
+  for (const m of add.materials ?? []) pictures(m)
+  for (const m of add.meshes ?? []) for (const p of m.primitives) {
+    for (const set of [p.attributes, ...(p.targets ?? [])]) for (const k of Object.keys(set)) shift(set, k, 'accessors')
+    shift(p, 'indices', 'accessors')
+    shift(p, 'material', 'materials')
+  }
+  for (const n of add.nodes ?? []) { shift(n, 'mesh', 'meshes'); if (n.children) n.children = n.children.map((c: number) => c + start('nodes')) }
+  for (const list of ['bufferViews', 'accessors', 'images', 'samplers', 'textures', 'materials', 'meshes', 'nodes']) if (add[list]?.length) next[list] = [...(into[list] ?? []), ...add[list]]
+  for (const list of ['extensionsUsed', 'extensionsRequired']) if (add[list]?.length) next[list] = [...new Set([...(into[list] ?? []), ...add[list]])]
+  const roots = (add.scenes?.[add.scene ?? 0]?.nodes ?? []).map((n: number) => n + start('nodes'))
+  next.nodes = next.nodes.map((n: Loose, i: number) => (i === parent ? { ...n, children: [...(n.children ?? []), ...roots] } : n))
+  const bin = new Uint8Array(base + b.bin.length)
+  bin.set(a.bin)
+  bin.set(b.bin, base)
+  next.buffers = [{ ...(into.buffers?.[0] ?? {}), byteLength: bin.length }, ...(into.buffers ?? []).slice(1)]
+  return writeGlb(next as GltfJson, bin)
+}
+
 function splitMatrix(node: GltfNode): void {
   const m = node.matrix!
   const len = (i: number): number => Math.hypot(m[i]!, m[i + 1]!, m[i + 2]!)

@@ -94,6 +94,9 @@ input[type='search'] { width: 100%; }
 .xyz .num input { width: 100%; padding-inline: 4px; }
 input[type='number'] { appearance: textfield; -moz-appearance: textfield; }
 input[type='number']::-webkit-inner-spin-button { display: none; }
+.prop { margin-bottom: 10px; }
+.prop strong { display: block; margin-bottom: 6px; font-weight: 500; overflow-wrap: anywhere; }
+#choose .row { margin: 12px 0 0; }
 .hand { display: grid; grid-template-columns: 38px 84px minmax(0, 1fr); gap: 6px; align-items: center; margin-bottom: 5px; }
 .hand select { padding-inline: 4px; }
 .hand .left { color: var(--left); }

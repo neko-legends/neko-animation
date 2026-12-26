@@ -132,6 +132,7 @@ async function editing() {
 
 async function files() {
   const { page, close, errors, context, base } = await launch({ fresh: false })
+  page.on('dialog', (d) => d.accept())
   const save = async (label, name) => {
     const [d] = await Promise.all([page.waitForEvent('download'), page.click(`#top button:text-is("${label}")`)])
     const to = path.join(tmp, name)
@@ -140,7 +141,6 @@ async function files() {
   }
   const facts = () => page.evaluate(() => { const { ed } = window.nekoAnimation; return { bones: ed.rig.nodes.length, limbs: ed.limbs.length, clips: ed.clips.map((c) => c.name), pins: ed.clip.pins.length, keys: Object.values(ed.clip.tracks).flat().length, length: ed.clip.length } })
   const open = async (file) => {
-    page.once('dialog', (d) => d.accept())
     await page.setInputFiles('#file', file)
     await page.waitForFunction((n) => window.nekoAnimation.ed.model.file.name === n || document.querySelector('#toast.show.bad'), path.basename(file))
     await page.waitForTimeout(150)
@@ -184,6 +184,80 @@ async function files() {
     await page.setInputFiles('#file', project)
     await page.waitForFunction(() => window.nekoAnimation.ed.model.file.name === 'Mannequin')
     assert.deepEqual(await facts(), start)
+  })
+  await check('imports animations from other files and puts a sword in the hand, as undoable steps', async () => {
+    const hand = () => page.evaluate(() => { const { ed } = window.nekoAnimation; ed.setFrame(60); return ed.rig.nodes[ed.rig.byKey.get('RightHand')].object.getWorldPosition(ed.rig.forward.clone()).toArray() })
+    const own = await hand()
+    await page.setInputFiles('#import', [path.join(tmp, 'motion.fbx'), path.join(tmp, 'mannequin.fbx')])
+    await page.waitForFunction(() => window.nekoAnimation.ed.clips.length === 3)
+    assert.deepEqual(await page.evaluate(() => { const { ed } = window.nekoAnimation; return [ed.clips.map((c) => c.name), ed.model.file.name, ed.clip.length] }), [['Squat and wave', 'motion', 'mannequin'], 'Mannequin', 90])
+    ;(await hand()).forEach((x, i) => assert.ok(Math.abs(x - own[i]) < 0.002, `${own[i]} became ${x}`))
+    await page.click('button:text-is("Add sword")')
+    await page.waitForSelector('.prop')
+    await page.click('button:text-is("Close hand")')
+    await page.locator('.prop .xyz input').nth(1).fill('0.05')
+    await page.keyboard.press('Enter')
+    assert.deepEqual(await page.evaluate(() => window.nekoAnimation.ed.props.map((p) => [p.bone, p.at])), [['RightHand', [0, 0.05, 0]]])
+    await page.selectOption('#format', 'glb')
+    const armed = await save('Export', 'armed.glb')
+    const project2 = await save('Save', 'armed.nekoanim')
+    for (let k = 0; k < 4; k++) await page.keyboard.press('Control+z')
+    assert.deepEqual(await page.evaluate(() => { const { ed } = window.nekoAnimation; return [ed.clips.length, ed.props.length, ed.rig.root.getObjectByName('Sword') === undefined] }), [1, 0, true])
+    await open(armed)
+    assert.equal(await page.evaluate(() => window.nekoAnimation.ed.rig.root.getObjectByName('Sword').parent.name), 'RightHand')
+    await page.setInputFiles('#file', project2)
+    await page.waitForFunction(() => window.nekoAnimation.ed.props.length === 1)
+    // Into a file we write to directly, too.
+    await open(path.join(tmp, 'from-fbx.glb'))
+    await page.click('button:text-is("Add sword")')
+    await page.waitForSelector('.prop')
+    await open(await save('Export', 'armed-2.glb'))
+    assert.equal(await page.evaluate(() => window.nekoAnimation.ed.rig.root.getObjectByName('Sword').parent.name), 'RightHand')
+    await page.setInputFiles('#file', path.join(tmp, 'before-fbx.nekoanim'))
+    await page.waitForFunction(() => window.nekoAnimation.ed.model.file.name === 'Mannequin')
+  })
+  await check('asks what a dropped file is for, and adds one that only has motion', async () => {
+    const drop = async (name) => {
+      const data = fs.readFileSync(path.join(tmp, name)).toString('base64')
+      await page.evaluate(([name, data]) => {
+        const t = new DataTransfer()
+        t.items.add(new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], name))
+        window.dispatchEvent(new DragEvent('drop', { dataTransfer: t }))
+      }, [name, data])
+    }
+    const clips = (n) => page.waitForFunction((n) => window.nekoAnimation.ed.clips.length === n, n)
+    await drop('motion.fbx')
+    await clips(2)
+    await drop('mannequin.fbx')
+    await page.click('#choose button:has-text("Add the animation")')
+    await clips(3)
+    await page.setInputFiles('#file', path.join(tmp, 'before-fbx.nekoanim'))
+    await clips(1)
+  })
+  await check('the camera follows a character that travels, but not while you drag the body', async () => {
+    const off = await page.evaluate(async () => {
+      const { ed, view } = window.nekoAnimation
+      const hips = ed.rig.human.get('center:hips')
+      const gap = () => { view.redraw(); view.frame(); const p = ed.rig.nodes[hips].object.getWorldPosition(ed.rig.forward.clone()); return [view.orbit.target.x - p.x, view.orbit.target.z - p.z].map((x) => Math.round(x * 1000)) }
+      const place = (z) => { const o = ed.rig.nodes[hips].object; o.position.z = z; ed.commitMove(hips) }
+      ed.newClip(false)
+      view.look('front')
+      const start = gap()
+      ed.setFrame(60)
+      gap()
+      place(3)
+      const dragged = gap()
+      view.look('front')
+      const looked = gap()
+      ed.setFrame(0)
+      const back = gap()
+      ed.setFrame(30)
+      const between = gap()
+      ed.undo(); ed.undo()
+      return { start, dragged, looked, back, between }
+    })
+    assert.ok(Math.abs(off.dragged[1] - off.start[1]) > 2900, JSON.stringify(off))
+    for (const k of ['looked', 'back', 'between']) assert.ok(Math.abs(off[k][1] - off.start[1]) < 60, JSON.stringify(off))
   })
   await check('the view is back on your pose after an export', async () => {
     const drawn = () => page.evaluate(async () => {

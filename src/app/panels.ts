@@ -1,6 +1,7 @@
 import { Euler, MathUtils, Quaternion } from 'three'
 import { setFps, setLength } from '../core/clip'
 import { HAND_SHAPES } from '../core/hands'
+import type { Prop } from '../core/props'
 import type { Limb } from '../core/rig'
 import { trackId, type Ease } from '../core/types'
 import { h, icon, toast } from './dom'
@@ -114,12 +115,12 @@ export function leftPanel(ed: Editor, root: HTMLElement): void {
   build()
 }
 
-export function rightPanel(ed: Editor, root: HTMLElement): void {
+export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number, file?: { name: string; data: ArrayBuffer }) => Promise<Prop>): void {
   let updates: Update[] = []
   const run = (): void => { for (const u of updates) u() }
   const build = (): void => {
     updates = []
-    root.replaceChildren(boneSection(), poseSection(), ...handSection(), ...faceSection())
+    root.replaceChildren(boneSection(), poseSection(), ...handSection(), propSection(), ...faceSection())
     run()
   }
 
@@ -205,6 +206,62 @@ export function rightPanel(ed: Editor, root: HTMLElement): void {
     }))]
   }
 
+  const propSection = (): HTMLElement => {
+    const pick = h('input', { type: 'file', hidden: true, accept: '.glb,.gltf,.fbx', 'aria-label': 'Model to hold', onchange: () => {
+      const f = pick.files?.[0]
+      pick.value = ''
+      if (f) void f.arrayBuffer().then((data) => add({ name: f.name, data }))
+    } })
+    const add = async (file?: { name: string; data: ArrayBuffer }): Promise<void> => {
+      const bone = ed.selected >= 0 ? ed.selected : (ed.rig.human.get('right:hand') ?? 0)
+      try {
+        const p = await addProp(bone, file)
+        toast(`${p.name} is on ${ed.rig.nodes[bone]!.label}.`)
+      } catch (e) {
+        toast(e instanceof Error ? e.message : String(e), true)
+      }
+    }
+    const list = h('div', {})
+    let shown = ''
+    updates.push(() => {
+      // Typing in a field must not rebuild it, so only a different set of props does.
+      const key = ed.props.map((p) => `${p.id}@${p.bone}`).join()
+      if (key !== shown) {
+        shown = key
+        rows = ed.props.map((p) => propRow(p.id))
+        list.replaceChildren(...rows.map((r) => r.el))
+      }
+      for (const r of rows) r.update()
+    })
+    let rows: { el: HTMLElement; update: Update }[] = []
+    return section('Props', list, pick, h('div', { class: 'row' },
+      button('Add sword', 'Put a sword in the right hand, or on the bone you selected', () => void add()),
+      button('Add model…', 'Hold a GLB or FBX of your own in the right hand, or on the bone you selected', () => pick.click())))
+  }
+  const propRow = (id: string): { el: HTMLElement; update: Update } => {
+    const now = () => ed.props.find((p) => p.id === id)
+    const three = (key: 'at' | 'turn', step: number) => (['X', 'Y', 'Z'] as const).map((label, k) => numberField(label, step, (v) => {
+      const p = now()
+      if (p) ed.changeProp(id, { [key]: p[key].map((x, c) => (c === k ? v : x)) as [number, number, number] })
+    }))
+    const [at, turn] = [three('at', 0.01), three('turn', 5)]
+    const size = numberField('Size', 0.1, (v) => { if (v > 0) ed.changeProp(id, { size: v }) })
+    const title = h('strong', {})
+    const el = h('div', { class: 'prop' }, title,
+      h('div', { class: 'xyz', title: 'In a hand: X sideways, Y along the handle, Z towards the knuckles. In metres.' }, h('span', {}, 'Place'), ...at.map((f) => f.el)),
+      h('div', { class: 'xyz', title: 'In degrees. Y rolls it in the hand.' }, h('span', {}, 'Turn'), ...turn.map((f) => f.el)),
+      h('div', { class: 'row' }, size.el, button('Close hand', 'Close the fingers around it for this whole animation', () => { if (!ed.gripProp(id)) toast('It is not in a hand with fingers.', true) })),
+      h('div', { class: 'row' }, button('Move here', 'Hang it on the bone you selected', () => { if (ed.selected >= 0) ed.changeProp(id, { bone: ed.rig.nodes[ed.selected]!.key }); else toast('Select a bone first.') }), button('Remove', 'Take it off', () => ed.removeProp(id))))
+    return { el, update: () => {
+      const p = now()
+      if (!p) return
+      title.textContent = `${p.name} on ${ed.rig.nodes[ed.rig.byKey.get(p.bone) ?? -1]?.label ?? p.bone}`
+      at.forEach((f, k) => f.set(p.at[k]!))
+      turn.forEach((f, k) => f.set(p.turn[k]!))
+      size.set(p.size)
+    } }
+  }
+
   const faceSection = (): HTMLElement[] => {
     if (!ed.rig.morphs.length) return []
     const search = h('input', { type: 'search', placeholder: 'Find a face shape', 'aria-label': 'Find a face shape' })
@@ -253,8 +310,9 @@ export function transport(ed: Editor, root: HTMLElement, fit: () => void): void 
       const r = ed.simplify()
       toast(`${r.before} keys became ${r.after}.`)
     }
+    if (v === 'place' && !ed.stayInPlace()) toast('This animation does not travel.')
     if (v === 'fit') fit()
-  } }, h('option', { value: '' }, 'Tools…'), h('option', { value: 'loop' }, 'Make the end match the start'), h('option', { value: 'simplify' }, 'Simplify keys'), h('option', { value: 'fit' }, 'Fit timeline to window'))
+  } }, h('option', { value: '' }, 'Tools…'), h('option', { value: 'loop' }, 'Make the end match the start'), h('option', { value: 'place' }, 'Stay in place'), h('option', { value: 'simplify' }, 'Simplify keys'), h('option', { value: 'fit' }, 'Fit timeline to window'))
   root.append(
     h('div', { class: 'group' }, ib('first', 'First frame (Home)', () => ed.setFrame(0)), ib('prev', 'Previous key (,)', () => ed.jumpKey(-1)), play, ib('next', 'Next key (.)', () => ed.jumpKey(1)), ib('last', 'Last frame (End)', () => ed.setFrame(ed.clip.length)), loop),
     time,

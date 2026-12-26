@@ -60,8 +60,11 @@ export function readName(name: string): NameInfo {
   if (all.some((w) => HELPERS.test(w))) return { side }
   const rest = all.filter((w) => !LEFT.test(w) && !RIGHT.test(w))
   const text = rest.join('_')
+  // 3ds Max Biped numbers its fingers: Finger0 is the thumb, Finger01 the thumb's next joint.
+  const numbered = /^bip/i.test(name) ? /(^|_)finger_(\d)/.exec(text)?.[2] : undefined
   const digits = rest.filter((w) => /^\d+$/.test(w)).map(Number)
   const index = digits.at(-1)
+  if (numbered && FINGERS[Number(numbered)]) return { side, part: FINGERS[Number(numbered)]!, ...(index === undefined ? {} : { index }) }
   for (const [rule, found] of RULES) {
     if (!rule.test(text)) continue
     const part: Part = found === 'hips' && side !== 'center' && /hip/.test(text) ? 'upperLeg' : found

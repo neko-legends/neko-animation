@@ -7,6 +7,7 @@
 - Only rotation, position, scale and face weights are saved. IK is a way of dragging, and pins are applied on top of the keys in `applyPose`. Export bakes both.
 - Every feature needs both a control in the window and a command in `src/agent/commands.ts`, and both call the same `Editor` method. Commands speak metres, degrees and body directions, never raw bone axes. Errors say what to do instead. Add a check to `test/e2e/agent.mjs`.
 - FBX: `src/core/fbx-file.ts` is the container, `src/core/fbx.ts` the content. Always centimetres, Y up. Names of nodes and materials must be unique, because Unity merges materials that share a name. After changing it, check a real character in Blender and in Unity, not only in our own reader.
+- Import: `src/core/retarget.ts` compares how far each bone turned from its resting pose, so a good resting pose decides everything (`findRest`: the FBX skin first, then the loaded pose, then one borrowed from a file with the same bones). After changing it, look at a real clip on a tall and on a chibi character with `picture`.
 - Everything here must be ours or freely licensed. Do not add code, art or models from commercial assets.
 - Before pushing: `npm test`, `npm run build`, `npm run e2e`.
 - Release: raise `version` in `package.json` (`YY.M.D`), `npm run dist`, check with `./release/*.AppImage --smoke`, tag `v<version>` and attach the AppImage. The Control Center finds it from the release.

@@ -1,4 +1,5 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { BUILT_IN, type Prop } from './props'
 import type { Clip, Ease, Pin, Track } from './types'
 
 export interface ProjectState {
@@ -8,7 +9,11 @@ export interface ProjectState {
   readonly ik: readonly string[]
   /** Bones turned into extra IK limbs. */
   readonly customTips: readonly string[]
+  readonly props: readonly Prop[]
 }
+
+/** Models of props, by the name their `source` uses. */
+export type PropFiles = ReadonlyMap<string, ArrayBuffer>
 
 /** The model the animation belongs to. `data` is missing for the built-in mannequin. */
 export interface ModelFile {
@@ -19,15 +24,17 @@ export interface ModelFile {
 const VERSION = 1
 
 /** One file with everything in it: the animation and the model. */
-export function packProject(state: ProjectState, model: ModelFile): Uint8Array {
+export function packProject(state: ProjectState, model: ModelFile, files: PropFiles = new Map()): Uint8Array {
+  const used = new Set(state.props.map((p) => p.source))
   const text = JSON.stringify({ format: 'neko-animation', version: VERSION, model: { name: model.name, builtIn: !model.data }, ...state })
   return zipSync({
     'project.json': [strToU8(text), { level: 6 }],
     ...(model.data ? { 'model.bin': [new Uint8Array(model.data), { level: 0 }] } : {}),
+    ...Object.fromEntries([...files].flatMap(([name, data]) => (used.has(name) ? [[`props/${name}`, [new Uint8Array(data), { level: 0 }] as [Uint8Array, { level: 0 }]]] : []))),
   })
 }
 
-export function unpackProject(file: Uint8Array): { state: ProjectState; model: ModelFile } {
+export function unpackProject(file: Uint8Array): { state: ProjectState; model: ModelFile; files: PropFiles } {
   let parts: Record<string, Uint8Array>
   try {
     parts = unzipSync(file)
@@ -42,13 +49,17 @@ export function unpackProject(file: Uint8Array): { state: ProjectState; model: M
   const model = raw.model as { name?: unknown; builtIn?: unknown } | undefined
   const data = parts['model.bin']
   if (!data && !model?.builtIn) throw new Error('The model is missing from this project file.')
+  const files = new Map(Object.entries(parts).flatMap(([name, d]) => (name.startsWith('props/') ? [[name.slice(6), d.slice().buffer] as const] : [])))
+  const state = checkState(raw)
   return {
-    state: checkState(raw),
+    state: { ...state, props: state.props.filter((p) => p.source === BUILT_IN || files.has(p.source)) },
+    files,
     model: { name: String(model?.name ?? 'model.glb'), ...(data ? { data: data.slice().buffer } : {}) },
   }
 }
 
 const num = (v: unknown, or: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : or)
+const vec = (v: unknown, size: number): boolean => Array.isArray(v) && v.length === size && v.every((x) => Number.isFinite(x))
 const EASES: readonly Ease[] = ['auto', 'linear', 'smooth', 'hold']
 
 /** Reads saved state carefully: a hand-edited or damaged file must not break the editor. */
@@ -61,6 +72,10 @@ export function checkState(raw: Record<string, unknown>): ProjectState {
     active: clips.some((c) => c.id === raw.active) ? String(raw.active) : clips[0]!.id,
     ik: strings(raw.ik),
     customTips: strings(raw.customTips),
+    props: (Array.isArray(raw.props) ? (raw.props as Record<string, unknown>[]) : []).flatMap((p, i): Prop[] => {
+      if (!p || typeof p.bone !== 'string' || typeof p.source !== 'string' || !vec(p.at, 3) || !vec(p.turn, 3)) return []
+      return [{ id: typeof p.id === 'string' ? p.id : `prop-${i}`, name: String(p.name ?? 'Prop'), bone: p.bone, source: p.source, at: p.at as Prop['at'], turn: p.turn as Prop['turn'], size: Math.max(1e-4, num(p.size, 1)) }]
+    }),
   }
 }
 
@@ -78,7 +93,6 @@ function checkClip(c: Record<string, unknown>, n: number): Clip {
       .filter((k) => !seen.has(k.f) && seen.add(k.f))
     if (good.length) tracks[id] = good
   }
-  const vec = (v: unknown, size: number): boolean => Array.isArray(v) && v.length === size && v.every((x) => Number.isFinite(x))
   const pins = (Array.isArray(c.pins) ? (c.pins as Record<string, unknown>[]) : [])
     .filter((p) => typeof p.limb === 'string' && Number.isFinite(p.start) && vec(p.pos, 3) && vec(p.rot, 4))
     .map((p, i): Pin => ({

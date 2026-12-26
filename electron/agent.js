@@ -7,6 +7,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 
 const dir = process.env.XDG_RUNTIME_DIR || path.join(os.homedir(), '.cache')
+const full = (p) => path.resolve(p.replace(/^~(?=\/)/, os.homedir()))
 const SOCKET = path.join(dir, 'neko-animation.sock')
 
 /** Runs commands in one window. Turns file paths into bytes on the way in and back on the way out. */
@@ -43,10 +44,14 @@ export function makeRunner(win, ipcMain) {
       try {
         const kind = (await this.tools()).find((t) => t.name === name)?.file
         const args = { ...given }
-        const file = kind && typeof args.path === 'string' ? path.resolve(args.path.replace(/^~(?=\/)/, os.homedir())) : undefined
-        if (file && kind === 'in') {
-          const data = await fs.promises.readFile(file).catch((e) => { throw new Error(e.code === 'ENOENT' ? `There is no file at ${file}.` : `${file} could not be read (${e.code}).`) })
-          Object.assign(args, { name: path.basename(file), data: data.buffer.slice(data.byteOffset, data.byteOffset + data.length) })
+        const file = kind && typeof args.path === 'string' ? full(args.path) : undefined
+        delete args.files
+        if (kind === 'in') {
+          const from = file ? [file] : Array.isArray(args.paths) ? args.paths.filter((p) => typeof p === 'string').map(full) : []
+          if (from.length) args.files = await Promise.all(from.map(async (f) => {
+            const data = await fs.promises.readFile(f).catch((e) => { throw new Error(e.code === 'ENOENT' ? `There is no file at ${f}.` : `${f} could not be read (${e.code}).`) })
+            return { name: path.basename(f), data: data.buffer.slice(data.byteOffset, data.byteOffset + data.length) }
+          }))
         }
         if (file && kind === 'out') {
           if (fs.existsSync(file) && args.overwrite !== true) throw new Error(`${file} already exists. Pass overwrite: true to replace it.`)
@@ -120,7 +125,7 @@ export async function connect() {
     waiting.set(++count, done)
     socket.write(`${JSON.stringify({ id: count, ...m })}\n`)
   })
-  open = { shared: true, tools: async () => (await send({ do: 'tools' })).result, run: (name, args) => send({ do: 'run', name, args: args?.path ? { ...args, path: path.resolve(args.path.replace(/^~(?=\/)/, os.homedir())) } : args }) }
+  open = { shared: true, tools: async () => (await send({ do: 'tools' })).result, run: (name, args) => send({ do: 'run', name, args: { ...args, ...(typeof args?.path === 'string' ? { path: full(args.path) } : {}), ...(Array.isArray(args?.paths) ? { paths: args.paths.map((p) => (typeof p === 'string' ? full(p) : p)) } : {}) } }) }
   await send({ do: 'hello' })
   return open
 }
@@ -140,6 +145,7 @@ const HOW = `Neko Animation makes animations for rigged 3D characters. Start wit
 1. open the model, then animation {action: "new", name, length, fps}.
 2. pin the feet that stay on the floor, using "at" for a wider stance, and only then lower or move the body.
 3. Block the main poses with batch (move for the hips, turn for spine and head, reach for hands and feet with bend for elbows and knees, hand for fingers, face for expressions).
+   Or import ready-made animations from other files onto the open character, and put a sword or other model in a hand with prop.
 4. For a loop, copy frame 0 to the last frame with pose.
 5. Look with picture, measure with check, fix, and look again. Do not call it finished before you have looked.
 6. save the project so a person can keep editing it, and export the finished file.

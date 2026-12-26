@@ -9,6 +9,7 @@ export const HAND_SHAPES: Readonly<Record<string, HandShape>> = {
   Open: { thumb: 0, index: 0, middle: 0, ring: 0, little: 0 },
   Relaxed: { thumb: 0.15, index: 0.2, middle: 0.27, ring: 0.33, little: 0.38 },
   Fist: { thumb: 0.8, index: 1, middle: 1, ring: 1, little: 1 },
+  Grip: { thumb: 0.75, index: 0.72, middle: 0.78, ring: 0.82, little: 0.86 },
   Point: { thumb: 0.7, index: 0, middle: 1, ring: 1, little: 1 },
   Peace: { thumb: 0.8, index: 0, middle: 0, ring: 1, little: 1 },
   'Thumb up': { thumb: 0, index: 1, middle: 1, ring: 1, little: 1 },

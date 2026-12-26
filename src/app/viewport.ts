@@ -40,6 +40,10 @@ export class Viewport {
   private hover = -1
   private press: { x: number; y: number; grab?: Grab; moved: boolean } | undefined
   private stale = true
+  /** Where the character stood when the camera last looked. */
+  private stood = new Vector3()
+  private stoodWhen = ''
+  private ghostProps: Editor['props'] | undefined
   private gizmoBusy = false
   private bodyOf: Rig | undefined
   private body = new Set<number>()
@@ -130,6 +134,7 @@ export class Viewport {
     c.updateProjectionMatrix()
     this.sun.shadow.normalBias = s * 0.006
     this.makeGrid()
+    this.stood.copy(this.spot())
     this.look('three-quarter')
   }
 
@@ -138,6 +143,8 @@ export class Viewport {
     const box = new Box3()
     for (const n of rig.nodes) box.expandByPoint(worldPos(n.object))
     this.aimAt(box.getCenter(new Vector3()), Math.max(rig.height, box.getSize(new Vector3()).length() * 0.7), from)
+    // This already looks at where the character is now, so following starts from here.
+    this.keepUp(false)
   }
   private aimAt(center: Vector3, size: number, from: Look): void {
     const { rig } = this.ed
@@ -159,16 +166,50 @@ export class Viewport {
     this.stale = true
   }
 
+  /** The place on the floor under the character. */
+  private spot(): Vector3 {
+    const { rig } = this.ed
+    const i = rig.human.get('center:hips')
+    return i === undefined ? new Vector3() : worldPos(rig.nodes[i]!.object).setY(0)
+  }
+  /** Moves the floor, the light and, when following, the camera along with a character that travels. */
+  private keepUp(move: boolean): void {
+    const at = this.spot()
+    // Only when time moves on: while you drag the body itself, the camera has to stay put.
+    const when = `${this.ed.clip.id}|${this.ed.frame}`
+    if (move && when !== this.stoodWhen) {
+      const step = at.clone().sub(this.stood)
+      this.camera.position.add(step)
+      this.orbit.target.add(step)
+    }
+    this.stood.copy(at)
+    this.stoodWhen = when
+    const { height } = this.ed.rig
+    const unit = 10 ** Math.round(Math.log10(height / 6)) * 10
+    // In whole squares, so the lines seem to stand still.
+    this.grid.position.set(Math.round(at.x / unit) * unit, 0, Math.round(at.z / unit) * unit)
+    this.floor.position.set(at.x, 0, at.z)
+    this.sun.position.set(at.x + height * 0.9, height * 1.9, at.z + height * 1.3)
+    this.sun.target.position.set(at.x, height * 0.4, at.z)
+  }
+
   /** Frames side by side with one steady camera, one row for each side. The window itself does not change. */
   async sheet(frames: readonly number[], looks: readonly Look[], size: number, close?: number): Promise<Uint8Array> {
     const { ed } = this
     const { rig } = ed
     const pose = (f: number): void => { applyPose(rig, ed.clip, f, { limbs: ed.limbs }) }
     const box = new Box3()
-    for (const f of frames) {
+    // One steady camera, unless the character travels so far that it would look tiny.
+    const spots = frames.map((f) => { pose(f); return this.spot() })
+    const travels = spots.some((p) => p.distanceTo(spots[0]!) > rig.height * 0.8)
+    const middle = (k: number): Vector3 => (travels ? spots[k]! : new Vector3())
+    if (close === undefined) frames.forEach((f, k) => {
       pose(f)
-      if (close === undefined) for (const n of rig.nodes) box.expandByPoint(worldPos(n.object))
-    }
+      const one = new Box3()
+      for (const n of rig.nodes) one.expandByPoint(worldPos(n.object))
+      for (const o of ed.propObjects) one.expandByObject(o)
+      box.union(one.translate(middle(k).clone().negate()))
+    })
     const wide = close !== undefined
     const ht = Math.round(size * (wide ? 1 : 1.25))
     const out = document.createElement('canvas')
@@ -192,9 +233,10 @@ export class Viewport {
       looks.forEach((from, side) => frames.forEach((f, n) => {
         const [k, row] = across ? [side, 0] : [n, side]
         pose(f)
+        this.keepUp(false)
         const span = box.getSize(new Vector3())
         // The view is taller than wide, so width counts for more.
-        if (close === undefined) this.aimAt(box.getCenter(new Vector3()), Math.max(span.y * 1.12, Math.hypot(span.x, span.z) * 1.15, rig.height * 0.9) * 0.86, from)
+        if (close === undefined) this.aimAt(box.getCenter(new Vector3()).add(middle(n)), Math.max(span.y * 1.12, Math.hypot(span.x, span.z) * 1.15, rig.height * 0.9) * 0.86, from)
         else this.aimAt(worldPos(rig.nodes[close]!.object), rig.height * 0.2, from)
         this.renderer.render(this.scene, this.camera)
         // Read straight from the renderer: a hidden window never shows its canvas.
@@ -214,6 +256,7 @@ export class Viewport {
       this.orbit.target.copy(saved.target)
       this.orbit.update()
       ed.refresh()
+      this.keepUp(false)
       this.resize()
     }
     const blob = await new Promise<Blob | null>((done) => out.toBlob(done, 'image/png'))
@@ -236,6 +279,7 @@ export class Viewport {
   frame(): void {
     if (!this.stale) return
     this.stale = false
+    this.keepUp(this.ed.view.follow)
     for (const m of this.ed.rig.meshes) m.visible = this.ed.view.mesh
     this.renderer.render(this.scene, this.camera)
     this.drawOverlay()
@@ -445,6 +489,10 @@ export class Viewport {
   }
   private updateGhosts(): void {
     const { ed } = this
+    if (this.ghostProps !== ed.props) {
+      this.ghostProps = ed.props
+      this.clearGhosts()
+    }
     if (!ed.view.ghosts || ed.playing) {
       for (const g of this.ghosts) g.root.visible = false
       return

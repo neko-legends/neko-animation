@@ -75,10 +75,11 @@ export function buildRig(root: Object3D, clips: readonly AnimationClip[] = [], k
       for (const b of (o as SkinnedMesh).skeleton.bones) wanted.add(b)
     }
   })
-  if (!wanted.size) throw new Error('This model has no skeleton. Neko Animation needs a rigged model (one with bones).')
   // Some files also animate plain nodes above the skeleton, so those become editable too.
   const animated = new Set(clips.flatMap((c) => c.tracks.map((t) => t.name.slice(0, t.name.lastIndexOf('.')))))
   for (const o of all) if (o !== root && (animated.has(o.name) || animated.has(o.uuid)) && !(o as Mesh).isMesh) wanted.add(o)
+
+  if (!wanted.size) throw new Error('This model has no skeleton. Neko Animation needs a rigged model (one with bones).')
 
   const nodes: RigNode[] = []
   const byObject = new Map<Object3D, number>()
@@ -102,7 +103,7 @@ export function buildRig(root: Object3D, clips: readonly AnimationClip[] = [], k
     })
   }
 
-  const human = mapHuman(nodes, byObject, known)
+  const human = mapHuman(nodes, byObject, (n) => animated.has(n.object.name) || animated.has(n.object.uuid), known)
   const at = (slot: HumanSlot): Vector3 | undefined => {
     const i = human.get(slot)
     return i === undefined ? undefined : nodes[i]!.restWorldP
@@ -176,7 +177,7 @@ const isUnder = (nodes: readonly RigNode[], child: number, above: number): boole
   return false
 }
 
-function mapHuman(nodes: readonly RigNode[], byObject: ReadonlyMap<Object3D, number>, known?: KnownBones): Map<HumanSlot, number> {
+function mapHuman(nodes: readonly RigNode[], byObject: ReadonlyMap<Object3D, number>, moves: (n: RigNode) => boolean, known?: KnownBones): Map<HumanSlot, number> {
   const out = new Map<HumanSlot, number>()
   if (known?.size) {
     for (const [slot, o] of known) {
@@ -185,7 +186,10 @@ function mapHuman(nodes: readonly RigNode[], byObject: ReadonlyMap<Object3D, num
     }
     return out
   }
-  const names: NameInfo[] = nodes.map((n) => readName(n.label))
+  // A Blender Rigify rig saved with all its controls: the motion is on the ORG- (or DEF-) bones, and
+  // the ones with the plain names are only handles.
+  const inner = ['ORG-', 'DEF-'].find((x) => nodes.some((n) => n.label.startsWith(x) && moves(n) && readName(n.label.slice(4)).part === 'hips'))
+  const names: NameInfo[] = nodes.map((n) => (!inner ? readName(n.label) : n.label.startsWith(inner) ? readName(n.label.slice(4)) : { side: 'center' }))
   const find = (side: Side, part: Part, under?: number): number | undefined => {
     let best: number | undefined
     names.forEach((n, i) => {

@@ -1,5 +1,5 @@
 // Keeps the last session in the browser, so closing the window never loses work.
-import type { ModelFile, ProjectState } from '../core/project'
+import type { ModelFile, ProjectState, PropFiles } from '../core/project'
 
 const open = (): Promise<IDBDatabase> => new Promise((done, fail) => {
   const r = indexedDB.open('neko-animation', 1)
@@ -24,16 +24,27 @@ async function run<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRe
 }
 
 /** The model and its animation are saved together, so one can never be paired with the wrong other. */
-export async function keepModel(model: ModelFile, state: ProjectState): Promise<void> {
+let kept: PropFiles | undefined
+export async function keepModel(model: ModelFile, state: ProjectState, files: PropFiles): Promise<void> {
   await run('readwrite', (s) => {
+    s.put(files, 'props')
     s.put(model, 'model')
     return s.put(state, 'state')
   })
+  kept = files
 }
-export const keepState = (state: ProjectState): Promise<unknown> => run('readwrite', (s) => s.put(state, 'state'))
-export async function lastSession(): Promise<{ model: ModelFile; state: unknown } | undefined> {
+export async function keepState(state: ProjectState, files: PropFiles): Promise<void> {
+  await run('readwrite', (s) => {
+    // The files of props can be big and rarely change.
+    if (files !== kept) s.put(files, 'props')
+    return s.put(state, 'state')
+  })
+  kept = files
+}
+export async function lastSession(): Promise<{ model: ModelFile; state: unknown; files: PropFiles } | undefined> {
   const model = await run<ModelFile | undefined>('readonly', (s) => s.get('model') as IDBRequest<ModelFile | undefined>)
   const state = await run<unknown>('readonly', (s) => s.get('state') as IDBRequest<unknown>)
-  return model && state ? { model, state } : undefined
+  const files = await run<PropFiles | undefined>('readonly', (s) => s.get('props') as IDBRequest<PropFiles | undefined>)
+  return model && state ? { model, state, files: files ?? new Map() } : undefined
 }
 export const forget = (): Promise<unknown> => run('readwrite', (s) => s.clear())
