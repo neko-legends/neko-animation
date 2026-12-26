@@ -13,8 +13,19 @@ const desktop = (window as unknown as { nekoDesktop?: Desktop }).nekoDesktop
 const $ = (id: string): HTMLElement => document.getElementById(id)!
 
 const ed = new Editor()
-const view = new Viewport($('view'), ed)
+const view = start3d()
 const timeline = new Timeline($('timeline'), ed)
+
+function start3d(): Viewport {
+  try {
+    return new Viewport($('view'), ed)
+  } catch (e) {
+    $('view').replaceChildren(h('div', { class: 'no3d' }, h('h1', {}, 'The 3D view could not start'),
+      h('p', {}, 'Neko Animation needs WebGL 2, which uses your graphics card. Check that graphics acceleration is on and the graphics driver is up to date, then open the app again.')))
+    document.body.classList.add('failed')
+    throw e
+  }
+}
 
 // ---------- files ----------
 

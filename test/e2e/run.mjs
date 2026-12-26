@@ -160,6 +160,21 @@ async function files() {
     await page.waitForFunction(() => window.nekoAnimation.ed.model.file.name === 'Mannequin')
     assert.deepEqual(await facts(), start)
   })
+  await check('the view is back on your pose after an export', async () => {
+    const drawn = () => page.evaluate(async () => {
+      const { ed, view } = window.nekoAnimation
+      const job = ed.exportModel(true)
+      view.redraw()
+      view.frame()
+      await job
+      view.frame()
+      const after = document.querySelector('.view3d').toDataURL()
+      view.redraw()
+      view.frame()
+      return [after === document.querySelector('.view3d').toDataURL(), ed.rig.nodes[ed.rig.byKey.get('LeftHand')].object.matrixWorld.elements[13] < 1.1]
+    })
+    assert.deepEqual(await drawn(), [true, true])
+  })
   await check('a file that is not a model gives a plain message and keeps your work', async () => {
     const bad = path.join(tmp, 'bad.glb')
     fs.writeFileSync(bad, 'nonsense')
@@ -183,7 +198,15 @@ async function files() {
   await close()
 }
 
-const results = await Promise.allSettled([editing(), files()])
+async function noGraphics() {
+  const { page, close } = await launch({ webgl: false })
+  await check('without 3D graphics it says so instead of staying blank', async () => {
+    assert.match(await page.innerText('#view'), /3D view could not start/)
+  })
+  await close()
+}
+
+const results = await Promise.allSettled([editing(), files(), noGraphics()])
 fs.rmSync(tmp, { recursive: true, force: true })
 const failed = results.filter((r) => r.status === 'rejected')
 for (const f of failed) console.error('FAILED', f.reason)

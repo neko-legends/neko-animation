@@ -508,7 +508,8 @@ export class Editor {
         parent?.add(rig.root)
       }
     } finally {
-      this.refresh()
+      // Baking poses the model many times, and the screen may have been drawn in between.
+      this.emit('frame')
     }
   }
 }

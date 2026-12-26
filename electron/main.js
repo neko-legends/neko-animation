@@ -8,7 +8,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const dist = path.join(here, '..', 'dist')
-const SMOKE = process.argv.includes('--smoke')
+// `--smoke` starts hidden, checks itself and quits; `--smoke=picture.png` also saves what it looks like.
+const smokeArg = process.argv.find((a) => a === '--smoke' || a.startsWith('--smoke='))
+const SMOKE = smokeArg !== undefined
+const picture = smokeArg?.split('=')[1]
 const HOME = 'neko://app/index.html'
 
 if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform-hint', 'auto') // native Wayland on Omarchy
@@ -54,7 +57,7 @@ async function smoke(win) {
   const fail = setTimeout(() => { console.error('smoke: timed out'); app.exit(1) }, 40000)
   win.webContents.on('console-message', (e) => { if (e.level === 'error') console.error('page:', e.message) })
   const result = await win.webContents.executeJavaScript(`new Promise((done) => {
-    const wait = () => document.body.classList.contains('ready') ? go() : setTimeout(wait, 50)
+    const wait = () => document.body.classList.contains('failed') ? done({ error: document.querySelector('#view').innerText }) : document.body.classList.contains('ready') ? go() : setTimeout(wait, 50)
     const go = async () => {
       const { ed, view } = window.nekoAnimation
       const out = await ed.exportModel(true)
@@ -64,6 +67,10 @@ async function smoke(win) {
     }
     wait()
   })`)
+  if (picture) {
+    await new Promise((r) => setTimeout(r, 400))
+    fs.writeFileSync(picture, (await win.webContents.capturePage()).toPNG())
+  }
   clearTimeout(fail)
   console.log('smoke:', JSON.stringify(result))
   app.exit(result.limbs === 4 && result.exported > 100000 ? 0 : 1)
