@@ -5,7 +5,7 @@ import { addPin, emptyClip, holdAt, setHold, setLength, writeKey } from '../src/
 import { exportFbx } from '../src/core/fbx'
 import { worldPos, worldRot } from '../src/core/ik'
 import { makeMannequin } from '../src/core/mannequin'
-import { changeSpeed, cut, hitPause, join, keepStill, layer, partBones, scaleTravel, speeds, spin, spreadKey, turnAll, withoutPins } from '../src/core/moves'
+import { changeSpeed, cut, hitPause, join, keepStill, layer, partBones, scaleTravel, speeds, spin, spreadKey, turnAll } from '../src/core/moves'
 import { applyPose } from '../src/core/pose'
 import { makeSword, placeProp, showProp, stayOn, type Prop } from '../src/core/props'
 import { checkState } from '../src/core/project'
@@ -150,12 +150,20 @@ describe('building a move', () => {
     const { clip } = join(rig, turned, walk(true), { blend: 6, face: true })
     expect(at(clip, clip.length).z).toBeLessThan(at(clip, clip.length - 30).z - 0.4)
   })
-  it('works pins into the keys', () => {
-    const foot = at(walk(), 0, 'LeftFoot').toArray()
-    const c = addPin(walk(), { limb: 'left-foot', start: 0, end: 20, pos: foot, rot: worldRot(bone('LeftFoot').object).toArray() as [number, number, number, number], lockRot: true, ease: 0 })
-    const s = withoutPins(rig, c, rig.limbs)
-    expect(s.pins).toHaveLength(0)
-    close(at(s, 15, 'LeftFoot'), at(c, 15, 'LeftFoot'), 1e-5)
+  it('keeps the keys, easing and pins of both moves outside the blend', () => {
+    const pinned = (start: number, end: number | null): Clip => addPin(walk(), { limb: 'left-foot', start, end, pos: at(walk(), start, 'LeftFoot').toArray(), rot: worldRot(bone('LeftFoot').object).toArray() as [number, number, number, number], lockRot: true, ease: 0 })
+    const strike = pinned(20, 40)
+    const arm = trackId('RightUpperArm', 'q')
+    const second = { ...strike, tracks: { ...strike.tracks, [arm]: strike.tracks[arm]!.map((k) => ({ ...k, e: 'in' as const })) } }
+    const landing = pinned(40, null)
+    const { clip, start } = join(rig, landing, second, { blend: 10, turn: 90 })
+    expect(clip.tracks[arm]!.filter((k) => k.f >= start + 20).map((k) => [k.f, k.e])).toEqual([[70, 'in'], [90, 'in'], [110, 'in']])
+    expect(keys(clip)).toBeLessThan(60)
+    expect(clip.pins.map((p) => [p.start, p.end])).toEqual([[40, 50], [70, 90]])
+    close(at(clip, 45, 'LeftFoot'), at(landing, 45, 'LeftFoot'), 0.002)
+    close(at(clip, 52, 'LeftFoot'), at(landing, 50, 'LeftFoot'), 0.08)
+    const foot = at(clip, 72, 'LeftFoot')
+    for (const f of [73, 75, 77]) close(at(clip, f, 'LeftFoot'), foot, 1e-4)
   })
   it('turns a whole move, with its path and pins', () => {
     const foot = at(walk(), 0, 'LeftFoot')

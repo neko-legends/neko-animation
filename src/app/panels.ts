@@ -312,7 +312,7 @@ export function transport(ed: Editor, root: HTMLElement, fit: () => void): void 
     ...([['frame', 'This frame'], ['around', 'Around it, fading'], ['range', 'Chosen frames, added'], ['same', 'Chosen frames, held']] as const).map(([v, t]) => h('option', { value: v }, t)))
   const fade = numberField('Fade', 1, (v) => { ed.reachOf = { ...ed.reachOf, fade: Math.max(0, Math.min(120, Math.round(v))) }; ed.emit('view') })
   const keyIt = h('button', { type: 'button', title: 'Save the whole pose at this frame (K)', onclick: () => ed.keyPose() }, icon('key', 13), 'Key pose')
-  const length = numberField('Frames', 1, (v) => ed.setClip(setLength(ed.clip, v), 'Change length'))
+  const length = numberField('Frames', 1, (v) => { ed.setClip(setLength(ed.clip, v), 'Change length'); fit() })
   const fps = numberField('FPS', 1, (v) => ed.setClip(setFps(ed.clip, v), 'Change frame rate'))
   const time = h('span', { class: 'time' })
   const ease = h('select', { class: 'ease', 'aria-label': 'Easing', onchange: () => {

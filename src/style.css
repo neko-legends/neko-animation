@@ -48,7 +48,7 @@ button:disabled { opacity: 0.4; cursor: default; }
 /* Lists in the colours of the app, where the browser can. */
 @supports (appearance: base-select) {
   select, ::picker(select) { appearance: base-select; }
-  select { display: inline-flex; align-items: center; min-width: 0; }
+  select { display: inline-flex; align-items: center; min-width: 0; white-space: nowrap; overflow: hidden; }
   select > button, selectedcontent { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   select::picker-icon { content: '▾'; margin-left: auto; padding-left: 6px; color: var(--dim); }
   ::picker(select) { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px; box-shadow: 0 8px 24px rgb(0 0 0 / 40%); }

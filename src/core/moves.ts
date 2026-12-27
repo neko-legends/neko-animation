@@ -59,7 +59,7 @@ export function tolerance(rig: Rig, id: string): number {
 const recorded = (t: Track): boolean => t.length > 8 && t.length > (t.at(-1)!.f - t[0]!.f) * 0.5
 
 /** Gives the frames from `a` to `b` new values and leaves the rest of the track alone. */
-function rewrite(rig: Rig, clip: Clip, id: string, a: number, b: number, value: (f: number, now: number[]) => readonly number[], rest: readonly number[]): Clip {
+function rewrite(rig: Rig, clip: Clip, id: string, a: number, b: number, value: (f: number, now: number[]) => readonly number[], rest: readonly number[], loose = 0.5): Clip {
   const quat = isTurn(id)
   const was: Track = clip.tracks[id] ?? [{ f: 0, v: rest, e: 'auto' }]
   const loop = clip.loop ? clip.length : undefined
@@ -78,7 +78,7 @@ function rewrite(rig: Rig, clip: Clip, id: string, a: number, b: number, value: 
   }
   const before = was.filter((k) => k.f < from)
   const after = was.filter((k) => k.f > to)
-  let mid: Track = few ? reduceTrack(keys, quat, tolerance(rig, id) * 0.5) : keys
+  let mid: Track = few ? reduceTrack(keys, quat, tolerance(rig, id) * loose) : keys
   if (mid.length === 1 && keys.length > 1 && (before.length || after.length)) mid = [keys[0]!, keys.at(-1)!].map((k) => ({ ...k, e: 'auto' as Ease }))
   return { ...clip, tracks: { ...clip.tracks, [id]: [...before, ...mid, ...after] } }
 }
@@ -122,6 +122,9 @@ export function spreadKey(rig: Rig, clip: Clip, id: string, frame: number, value
 
 // ---------- moving the whole body ----------
 
+/** A body in the air may drift a centimetre or a degree and a half, for keys you can still edit by hand. */
+const BODY_LOOSE = 3
+
 interface Spot { readonly p: Vector3; readonly q: Quaternion }
 
 /** Moves the body in the scene, frame by frame. `change` gets where it is and says where it should be. */
@@ -137,8 +140,8 @@ function moveBody(rig: Rig, clip: Clip, a: number, b: number, change: (f: number
     const up = o.parent
     spots.set(f, { p: (up ? up.worldToLocal(next.p.clone()) : next.p).toArray(), q: (up ? worldRot(up).invert().multiply(next.q) : next.q).toArray() })
   }
-  let next = rewrite(rig, clip, trackId(n.key, 'p'), from, to, (f) => spots.get(f)!.p, restValue(rig, i, 'p'))
-  if (turns) next = rewrite(rig, next, trackId(n.key, 'q'), from, to, (f) => spots.get(f)!.q, restValue(rig, i, 'q'))
+  let next = rewrite(rig, clip, trackId(n.key, 'p'), from, to, (f) => spots.get(f)!.p, restValue(rig, i, 'p'), BODY_LOOSE)
+  if (turns) next = rewrite(rig, next, trackId(n.key, 'q'), from, to, (f) => spots.get(f)!.q, restValue(rig, i, 'q'), BODY_LOOSE)
   return next
 }
 
@@ -317,17 +320,36 @@ export function layer(rig: Rig, clip: Clip, source: Clip, o: Layer): { clip: Cli
   return { clip: next, end }
 }
 
-/** The clip with its pins worked into the keys. */
-export function withoutPins(rig: Rig, clip: Clip, limbs: readonly Limb[]): Clip {
-  if (!clip.pins.length) return clip
-  const pinned = limbs.filter((l) => clip.pins.some((p) => p.limb === l.id)).flatMap((l) => [l.upper, l.middle, l.end])
-  const values = new Map(pinned.map((i) => [i, [] as number[][]]))
-  for (let f = 0; f <= clip.length; f++) {
+/** What pinned arms and legs do between two frames, with the pins worked in. */
+function heldPoses(rig: Rig, clip: Clip, from: number, to: number, limbs: readonly Limb[]): Map<string, number[][]> {
+  const bones = limbs.filter((l) => clip.pins.some((p) => p.limb === l.id && p.start <= to && (p.end ?? Infinity) >= from)).flatMap((l) => [l.upper, l.middle, l.end])
+  const values = new Map(bones.map((i) => [trackId(rig.nodes[i]!.key, 'q'), [] as number[][]]))
+  for (let f = from; bones.length && f <= to; f++) {
     applyPose(rig, clip, f, { limbs })
-    for (const [i, v] of values) v.push(readChannel(rig, i, 'q'))
+    for (const i of bones) values.get(trackId(rig.nodes[i]!.key, 'q'))!.push(readChannel(rig, i, 'q'))
   }
-  const tracks = Object.fromEntries([...values].map(([i, v]) => [trackId(rig.nodes[i]!.key, 'q'), v.map((q, f): Key => ({ f, v: q, e: 'linear' }))]))
-  return { ...clip, pins: [], tracks: { ...clip.tracks, ...tracks } }
+  return values
+}
+
+/** Moves and turns a whole clip as one piece, key by key, so its easing and pins stay as they were. */
+function placeClip(rig: Rig, clip: Clip, turn: Quaternion, move: (p: Vector3) => Vector3): Clip {
+  const i = bodyNode(rig, clip)
+  const n = rig.nodes[i]!
+  const pins = clip.pins.map((p) => ({ ...p, pos: move(new Vector3(...p.pos)).toArray(), rot: new Quaternion(...p.rot).premultiply(turn).toArray() as Pin['rot'] }))
+  for (let k = n.parent; k >= 0; k = rig.nodes[k]!.parent)
+    if ((['p', 'q', 's'] as const).some((c) => clip.tracks[trackId(rig.nodes[k]!.key, c)])) return { ...moveBody(rig, clip, 0, clip.length, (_, { p, q }) => ({ p: move(p), q: q.clone().premultiply(turn) })), pins }
+  applyPose(rig, clip, 0, { ignorePins: true })
+  const up = n.object.parent
+  const [out, back] = up ? [worldRot(up), worldRot(up).invert()] : [new Quaternion(), new Quaternion()]
+  const place = (v: readonly number[]): number[] => {
+    const p = new Vector3(...(v as [number, number, number]))
+    const at = move(up ? up.localToWorld(p) : p)
+    return (up ? up.worldToLocal(at) : at).toArray()
+  }
+  const face = (v: readonly number[]): number[] => back.clone().multiply(turn).multiply(out).multiply(new Quaternion().fromArray(v as number[])).toArray()
+  const [pid, qid] = [trackId(n.key, 'p'), trackId(n.key, 'q')]
+  const each = (id: string, c: 'p' | 'q', to: (v: readonly number[]) => number[]): Track => (clip.tracks[id] ?? [{ f: 0, v: restValue(rig, i, c), e: 'auto' as Ease }]).map((k) => ({ ...k, v: to(k.v) }))
+  return { ...clip, tracks: { ...clip.tracks, [pid]: each(pid, 'p', place), [qid]: each(qid, 'q', face) }, pins }
 }
 
 /** Which way the body faces, as a turn about the vertical from how the model was made. */
@@ -348,7 +370,7 @@ export interface Join {
 /** Plays `b` after `a`, from the place where `a` ends. Returns the frame where `b` starts as well. */
 export function join(rig: Rig, first: Clip, second: Clip, o: Join, limbs: readonly Limb[] = rig.limbs): { clip: Clip; start: number } {
   const fps = Math.max(first.fps, second.fps)
-  const [a, b] = [first, second].map((c) => ({ ...setFps(withoutPins(rig, c, limbs), fps), loop: false })) as [Clip, Clip]
+  const [a, b] = [first, second].map((c) => ({ ...setFps(c, fps), loop: false })) as [Clip, Clip]
   const blend = Math.max(1, Math.min(Math.round((o.blend * fps) / first.fps), a.length - 1, b.length - 1))
   const start = a.length - blend
   const i = bodyNode(rig, a)
@@ -356,31 +378,63 @@ export function join(rig: Rig, first: Clip, second: Clip, o: Join, limbs: readon
   const stand = (c: Clip, f: number): { p: Vector3; yaw: number } => { applyPose(rig, c, f); return { p: worldPos(body.object), yaw: heading(rig, i) } }
   const [end, begin] = [stand(a, start), stand(b, 0)]
   const turn = new Quaternion().setFromAxisAngle(UP, MathUtils.degToRad(o.turn ?? 0) + (o.face ? end.yaw - begin.yaw : 0))
-  const there = moveBody(rig, b, 0, b.length, (_, { p, q }) => {
-    const moved = p.clone().sub(begin.p).applyQuaternion(turn)
-    return { p: new Vector3(end.p.x + moved.x, p.y, end.p.z + moved.z), q: q.clone().premultiply(turn) }
+  const there = placeClip(rig, b, turn, (p) => {
+    const moved = p.sub(begin.p).applyQuaternion(turn)
+    return new Vector3(end.p.x + moved.x, p.y + begin.p.y, end.p.z + moved.z)
   })
   const length = start + b.length
+  // Pins that reach into the blend stop at its edge, and what they held is worked into the keys there.
+  const [heldA, heldB] = [heldPoses(rig, a, start, a.length, limbs), heldPoses(rig, there, 0, blend, limbs)]
+  const pins = [
+    ...a.pins.filter((p) => p.start < start).map((p) => ({ ...p, end: p.end === null || p.end > start ? start : p.end })),
+    ...there.pins.filter((p) => (p.end ?? Infinity) > blend).map((p) => ({ ...p, id: newId('pin'), start: Math.max(blend, p.start) + start, end: p.end === null ? null : p.end + start })),
+  ]
   const tracks: Record<string, Track> = {}
-  for (const id of new Set([...Object.keys(a.tracks), ...Object.keys(there.tracks)])) {
+  for (const id of new Set([...Object.keys(a.tracks), ...Object.keys(there.tracks), ...heldA.keys(), ...heldB.keys()])) {
     const { node, channel } = parseTrackId(id)
     const n = rig.byKey.get(node)
-    const rest = n === undefined ? [rig.morphs.find((m) => m.name === node)?.rest ?? 0] : restValue(rig, n, channel as Exclude<Channel, 'w'>)
     if (n === undefined && channel !== 'w') continue
-    const [x, y] = [a.tracks[id], there.tracks[id]]
+    const rest = n === undefined ? [rig.morphs.find((m) => m.name === node)?.rest ?? 0] : restValue(rig, n, channel as Exclude<Channel, 'w'>)
+    const none: Track = [{ f: 0, v: [...rest], e: 'auto' }]
+    const [x, y] = [a.tracks[id] ?? none, (there.tracks[id] ?? none).map((k) => ({ ...k, f: k.f + start }))]
     const quat = isTurn(id)
-    const show = (t: Track | undefined, f: number): number[] => (t ? sampleTrack(t, f, quat) : [...rest])
-    const keys = Array.from({ length: length + 1 }, (_, f): Key => {
+    const show = (f: number): number[] => {
       const w = soft(f, start, a.length)
-      const [p, q] = [w < 1 ? show(x, f) : [], w > 0 ? show(y, f - start) : []]
-      const v = w <= 0 ? p : w >= 1 ? q : quat ? new Quaternion().fromArray(p).slerp(new Quaternion().fromArray(q), w).toArray() : p.map((s, k) => s + (q[k]! - s) * w)
-      return { f, v, e: 'linear' }
-    })
-    tracks[id] = (x && recorded(x)) || (y && recorded(y)) ? keys : reduceTrack(keys, quat, tolerance(rig, id) * 0.5)
+      const p = w < 1 ? ((f >= start ? heldA.get(id)?.[f - start] : undefined) ?? sampleTrack(x, f, quat)) : []
+      const q = w > 0 ? ((f <= a.length ? heldB.get(id)?.[f - start] : undefined) ?? sampleTrack(y, f, quat)) : []
+      return w <= 0 ? p : w >= 1 ? q : quat ? new Quaternion().fromArray(p).slerp(new Quaternion().fromArray(q), w).toArray() : p.map((s, k) => s + (q[k]! - s) * w)
+    }
+    const dense = (from: number, to: number): Key[] => Array.from({ length: to - from + 1 }, (_, k): Key => ({ f: from + k, v: show(from + k), e: 'linear' }))
+    const full = recorded(x) || recorded(y)
+    const limit = tolerance(rig, id) * BODY_LOOSE
+    // Only the stretch where one turns into the other is new. The rest keeps the keys it had.
+    let from = x.findLast((k) => k.f <= start)?.f ?? 0
+    let to = y.find((k) => k.f >= a.length)?.f ?? a.length
+    let best: Track
+    for (;;) {
+      let mid: Track = full ? dense(from, to) : reduceTrack(dense(from, to), quat, limit * 0.5)
+      if (mid.length === 1) mid = [mid[0]!, { ...mid[0]!, f: to }]
+      const last = y.find((k) => k.f === to)
+      if (last) mid = [...mid.slice(0, -1), { ...mid.at(-1)!, e: last.e }]
+      best = [...x.filter((k) => k.f < from), ...mid, ...y.filter((k) => k.f > to)]
+      if (full || (from === 0 && to === length)) break
+      // New neighbours bend the curves beside them. Where that shows, redo that stretch too.
+      const off = (k: Key): number => {
+        const v = sampleTrack(best, k.f, quat)
+        return quat ? 2 * Math.acos(Math.min(1, Math.abs(v.reduce((n, c, i) => n + c * k.v[i]!, 0)))) : Math.hypot(...v.map((c, i) => c - k.v[i]!))
+      }
+      const wrong = dense(0, length).filter((k) => off(k) > limit)
+      if (!wrong.length) break
+      const [wasFrom, wasTo] = [from, to]
+      if (wrong.some((k) => k.f < wasTo && k.f < (wasFrom + wasTo) / 2)) from = x.findLast((k) => k.f < wasFrom)?.f ?? 0
+      if (wrong.some((k) => k.f >= (wasFrom + wasTo) / 2)) to = y.find((k) => k.f > wasTo)?.f ?? length
+    }
+    // A value that never changes needs a single key.
+    tracks[id] = best.every((k) => k.v.every((c, i) => Math.abs(c - best[0]!.v[i]!) < 1e-7)) ? [best[0]!] : best
   }
   const swap = Math.round((start + a.length) / 2)
   const holds = [...(a.holds ?? []).filter((h) => h.f < swap), ...(b.holds ?? []).map((h) => ({ ...h, f: h.f === 0 ? swap : Math.max(swap, h.f + start) }))]
-  return { clip: { ...first, fps, length, loop: false, tracks, pins: [], ...mapHolds({ ...first, holds }, (f) => f) }, start }
+  return { clip: { ...first, fps, length, loop: false, tracks, pins, ...mapHolds({ ...first, holds }, (f) => f) }, start }
 }
 
 /** A new clip with its own name, so an experiment never costs the original. */
