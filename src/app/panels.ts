@@ -4,6 +4,7 @@ import { HAND_SHAPES } from '../core/hands'
 import type { Prop } from '../core/props'
 import type { Limb } from '../core/rig'
 import { trackId, type Ease } from '../core/types'
+import { actionSection } from './action'
 import { h, icon, toast } from './dom'
 import type { Editor } from './editor'
 
@@ -120,7 +121,9 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
   const run = (): void => { for (const u of updates) u() }
   const build = (): void => {
     updates = []
-    root.replaceChildren(boneSection(), poseSection(), ...handSection(), propSection(), ...faceSection())
+    const action = actionSection(ed)
+    updates.push(action.update)
+    root.replaceChildren(boneSection(), poseSection(), action.el, ...handSection(), propSection(), ...faceSection())
     run()
   }
 
@@ -247,11 +250,20 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
     const [at, turn] = [three('at', 0.01), three('turn', 5)]
     const size = numberField('Size', 0.1, (v) => { if (v > 0) ed.changeProp(id, { size: v }) })
     const title = h('strong', {})
+    const leave = (bone: number | null): void => {
+      if (!ed.range) return toast('Choose the frames first: hold Shift and drag along the ruler.', true)
+      if (bone !== null && bone < 0) return toast('Select the bone it should be on first, like the hips.', true)
+      ed.leaveProp(id, bone)
+    }
+    const always = button('Always', 'In its usual place for this whole animation again', () => ed.keepProp(id))
     const el = h('div', { class: 'prop' }, title,
       h('div', { class: 'xyz', title: 'In a hand: X sideways, Y along the handle, Z towards the knuckles. In metres.' }, h('span', {}, 'Place'), ...at.map((f) => f.el)),
       h('div', { class: 'xyz', title: 'In degrees. Y rolls it in the hand.' }, h('span', {}, 'Turn'), ...turn.map((f) => f.el)),
       h('div', { class: 'row' }, size.el, button('Close hand', 'Close the fingers around it for this whole animation', () => { if (!ed.gripProp(id)) toast('It is not in a hand with fingers.', true) })),
-      h('div', { class: 'row' }, button('Move here', 'Hang it on the bone you selected', () => { if (ed.selected >= 0) ed.changeProp(id, { bone: ed.rig.nodes[ed.selected]!.key }); else toast('Select a bone first.') }), button('Remove', 'Take it off', () => ed.removeProp(id))))
+      h('div', { class: 'row' }, button('Move here', 'Hang it on the bone you selected', () => { if (ed.selected >= 0) ed.changeProp(id, { bone: ed.rig.nodes[ed.selected]!.key }); else toast('Select a bone first.') }), button('Remove', 'Take it off', () => ed.removeProp(id))),
+      h('div', { class: 'row' },
+        button('Leave here', 'For the chosen frames, leave it on the selected bone, like a sword in its scabbard until it is drawn. Choose frames with Shift on the ruler.', () => leave(ed.selected)),
+        button('Hide', 'For the chosen frames it is gone, like a knife that was thrown', () => leave(null)), always))
     return { el, update: () => {
       const p = now()
       if (!p) return
@@ -259,6 +271,7 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
       at.forEach((f, k) => f.set(p.at[k]!))
       turn.forEach((f, k) => f.set(p.turn[k]!))
       size.set(p.size)
+      always.disabled = !ed.clip.holds?.some((x) => x.prop === id)
     } }
   }
 
@@ -294,6 +307,9 @@ export function transport(ed: Editor, root: HTMLElement, fit: () => void): void 
     ed.autoKey = !ed.autoKey
     ed.emit('view')
   } }, 'Auto-key')
+  const reach = h('select', { 'aria-label': 'What a change counts for', title: 'What a change of pose counts for. Recorded motion has a key on every frame, so use one of the wider choices to correct it.', onchange: () => { ed.reachOf = { ...ed.reachOf, mode: reach.value as Editor['reachOf']['mode'] }; ed.emit('view') } },
+    ...([['frame', 'This frame'], ['around', 'Around it, fading'], ['range', 'Chosen frames, added'], ['same', 'Chosen frames, held']] as const).map(([v, t]) => h('option', { value: v }, t)))
+  const fade = numberField('Fade', 1, (v) => { ed.reachOf = { ...ed.reachOf, fade: Math.max(0, Math.min(120, Math.round(v))) }; ed.emit('view') })
   const keyIt = h('button', { type: 'button', title: 'Save the whole pose at this frame (K)', onclick: () => ed.keyPose() }, icon('key', 13), 'Key pose')
   const length = numberField('Frames', 1, (v) => ed.setClip(setLength(ed.clip, v), 'Change length'))
   const fps = numberField('FPS', 1, (v) => ed.setClip(setFps(ed.clip, v), 'Change frame rate'))
@@ -316,7 +332,7 @@ export function transport(ed: Editor, root: HTMLElement, fit: () => void): void 
   root.append(
     h('div', { class: 'group' }, ib('first', 'First frame (Home)', () => ed.setFrame(0)), ib('prev', 'Previous key (,)', () => ed.jumpKey(-1)), play, ib('next', 'Next key (.)', () => ed.jumpKey(1)), ib('last', 'Last frame (End)', () => ed.setFrame(ed.clip.length)), loop),
     time,
-    h('div', { class: 'group' }, auto, keyIt),
+    h('div', { class: 'group' }, auto, keyIt, reach, fade.el),
     selection,
     h('div', { class: 'space' }),
     h('div', { class: 'group' }, tools, length.el, fps.el),
@@ -326,6 +342,10 @@ export function transport(ed: Editor, root: HTMLElement, fit: () => void): void 
     loop.setAttribute('aria-pressed', String(ed.clip.loop))
     auto.setAttribute('aria-pressed', String(ed.autoKey))
     keyIt.classList.toggle('wanted', ed.unkeyed > 0)
+    reach.value = ed.reachOf.mode
+    reach.classList.toggle('wide', ed.reachOf.mode !== 'frame')
+    fade.el.hidden = ed.reachOf.mode === 'frame'
+    fade.set(ed.reachOf.fade)
     length.set(ed.clip.length)
     fps.set(ed.clip.fps)
     time.textContent = `${(ed.frame / ed.clip.fps).toFixed(2)} s`

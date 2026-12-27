@@ -28,6 +28,15 @@ export interface Pin {
   readonly ease: number
 }
 
+/** From frame `f` on, a prop is somewhere else than its usual place: on another bone, or gone (null). */
+export interface Hold {
+  readonly prop: string
+  readonly f: number
+  readonly bone: string | null
+  readonly at: readonly [number, number, number]
+  readonly turn: readonly [number, number, number]
+}
+
 export interface Clip {
   readonly id: string
   readonly name: string
@@ -38,6 +47,8 @@ export interface Clip {
   /** Keyed by `trackId()`. Tracks are never changed in place, so undo can share them. */
   readonly tracks: Readonly<Record<string, Track>>
   readonly pins: readonly Pin[]
+  /** Changes of hands for props, in order of time. Before the first one a prop is where it usually hangs. */
+  readonly holds?: readonly Hold[]
 }
 
 export const trackId = (node: string, channel: Channel): string => `${node}|${channel}`

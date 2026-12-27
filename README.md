@@ -14,6 +14,16 @@ Animate any rigged 3D model in your browser or as a desktop app: a timeline, IK 
 - **Posing tools:** auto-key, copy and paste pose, flip left and right, hand shapes, face shapes, ghosts of the previous and next key, and a motion trail.
 - **Imports animations from other files onto your character.** Press Import or drop FBX, GLB or VRM files on the window, many at once if you like. They can be made for a different skeleton: other bone names (Mixamo, 3ds Max Biped, Unreal, Rigify and more), other proportions, arms out or down when built. Standing feet stay standing, and hands that hold one handle stay together. Then edit them like your own.
 - **Props:** put the built-in sword, or your own GLB or FBX model, in a hand or on any bone, and close the fingers around it. It is exported with the character.
+- **Action tools for fights and stunts.** Hold Shift and drag along the ruler to choose frames, then use the Action panel:
+  - **Spin or flip:** the whole body goes round or over, also on a tilted circle, while arms and legs keep doing what they do.
+  - **Speed**, and **Pause on a hit**, so a hit has weight.
+  - **Cut out**, **Travel** (cover more or less ground) and **Face another way**.
+  - **Borrow from another:** one arm, the legs or the upper body from another animation, blended in.
+  - **Join another:** one move after the other, from the place where the first one ends.
+  - **Hold still:** the arms keep the blade out while the body turns, then catch up.
+  - **Find the fastest moment** of a hand or a blade, where a hit or a throw belongs.
+- **Corrects recorded motion.** Imported animation has a key on every frame. Beside Key pose, choose whether a change counts for this frame, for the frames around it, or for all the chosen frames, added on top or held exactly.
+- **Props change hands.** A sword stays on the hips until it is drawn, a thrown knife is gone: choose the frames, then Leave here or Hide. The exported file does the same.
 - **Exports GLB, VRM and FBX**, for Unity, Unreal, Godot, Blender, Maya or the web. Pins and IK are baked into normal bone keys, so the motion plays the same everywhere.
   - **GLB / VRM:** the animation is written into your original file, so materials, textures and VRM data stay exactly as they were.
   - **FBX:** the model with its skeleton, skin weights, face shapes and textures inside, and one take for each animation.
@@ -32,7 +42,7 @@ Install it from [Neko Legends Control Center](https://github.com/neko-legends/ne
 
 ## AI assistants
 
-An AI can use the whole app, not only a part of it: open and export files, pose, IK, pins, hands, faces, keys, easing, several animations, undo. It can also **look** at its work (`picture` gives one sheet of the frames and sides it asks for) and **measure** it (`check` finds feet that slide or sink, pins out of reach, jumps, and loops that do not meet). `import` and `prop` bring in ready-made motion and put things in hands.
+An AI can use the whole app, not only a part of it: open and export files, pose, IK, pins, hands, faces, keys, easing, several animations, undo. It can also **look** at its work (`picture` gives one sheet of the frames and sides it asks for) and **measure** it (`check` finds feet that slide or sink, pins out of reach, jumps, and loops that do not meet). `import` and `prop` bring in ready-made motion and put things in hands. `spin`, `speed`, `cut`, `travel`, `face_way`, `borrow`, `join`, `keep_still` and `measure` build action moves; `turn`, `reach`, `move` and `hand` take `over`, `fade` and `hold` to correct recorded motion.
 
 If Neko Animation is open, the AI works in that window. You watch, keep working, and every change it makes is one Undo. If it is closed, the AI gets a hidden window of its own.
 
@@ -63,6 +73,7 @@ Only programs running as you can connect. Files are never replaced unless the AI
 | Ctrl+I | Import animations |
 | Ctrl+Z, Ctrl+Shift+Z | Undo, redo |
 | B G T | Bones, ghosts, trail |
+| Shift+drag on the ruler | Choose frames for the Action tools (Esc: none) |
 
 Press **Help** in the app for the full list.
 
@@ -77,6 +88,8 @@ Press **Help** in the app for the full list.
 - When two hands hold one handle, they stay the same distance apart as in the original. If your prop is a different size, adjust the second hand yourself.
 - Animations you import stay under their own licence. Check it before you share an exported file.
 - Hair and cloth physics do not run in the editor.
+- “FBX, animation only” has no props in it, so a sword that changes hands needs GLB or the full FBX.
+- Raise the frame rate to 60 before adding a fast spin or flip.
 
 ## Development
 

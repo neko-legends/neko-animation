@@ -94,6 +94,12 @@ input[type='search'] { width: 100%; }
 .xyz .num input { width: 100%; padding-inline: 4px; }
 input[type='number'] { appearance: textfield; -moz-appearance: textfield; }
 input[type='number']::-webkit-inner-spin-button { display: none; }
+#transport .num input { width: 54px; }
+.wide { border-color: var(--accent); }
+.fields { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 6px; }
+.fields > select { flex: 1; min-width: 0; max-width: 100%; }
+.fields .num input { width: 48px; padding-inline: 6px; }
+.action { margin-top: 8px; }
 .prop { margin-bottom: 10px; }
 .prop strong { display: block; margin-bottom: 6px; font-weight: 500; overflow-wrap: anywhere; }
 #choose .row { margin: 12px 0 0; }

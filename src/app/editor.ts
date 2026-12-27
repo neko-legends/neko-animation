@@ -3,16 +3,17 @@ import { bakeForFile, bakeForThree, importClip } from '../core/bake'
 import * as C from '../core/clip'
 import { reduceTrack } from '../core/curve'
 import type { FbxImage } from '../core/fbx'
-import { attachGlb, injectAnimations } from '../core/glb'
+import { attachGlb, injectAnimations, readGlb } from '../core/glb'
 import { HAND_SHAPES, handPose, type HandShape } from '../core/hands'
 import { worldPos, worldRot } from '../core/ik'
 import { mirrorPose } from '../core/mirror'
+import * as M from '../core/moves'
 import { anchorPin, applyPose, keyLimb, reach, readChannel, restValue, swivel } from '../core/pose'
 import { packProject, unpackProject, type ModelFile, type ProjectState, type PropFiles } from '../core/project'
-import { BUILT_IN, makeSword, placeProp, seat, standUp, type Prop } from '../core/props'
+import { BUILT_IN, makeSword, placeProp, seat, showProp, standUp, stayOn, type Movers, type Prop } from '../core/props'
 import { borrowRest, findRest, retarget } from '../core/retarget'
 import { customLimb, type Limb } from '../core/rig'
-import { newId, trackId, type Channel, type Clip, type Ease, type Pin } from '../core/types'
+import { newId, trackId, type Channel, type Clip, type Ease, type Hold, type Pin } from '../core/types'
 import { loadModel, loadProp, mannequinModel, type LoadedModel } from './load'
 import { pictureOf } from './picture'
 
@@ -49,6 +50,10 @@ export class Editor {
   autoKey = true
   keepAngle = true
   selectedKeys: ReadonlySet<string> = new Set()
+  /** Frames chosen on the ruler, for the tools that work on a stretch. */
+  range: readonly [number, number] | undefined
+  /** What a change of pose counts for: only its own frame, frames around it, or the whole stretch. */
+  reachOf: { mode: 'frame' | 'around' | 'range' | 'same'; fade: number } = { mode: 'frame', fade: 6 }
   view = { follow: true, bones: true, trail: false, ghosts: false, mesh: true }
   /** Limbs whose pin is out of reach right now. */
   missed: string[] = []
@@ -158,6 +163,22 @@ export class Editor {
   /** Puts the model in the pose of the current frame. */
   refresh(): void {
     this.missed = applyPose(this.rig, this.clip, this.frame, { pending: this.pending, limbs: this.limbs })
+    this.showProps(this.clip, this.frame)
+  }
+  /** Shows any frame, with everything in the right hands. */
+  pose(f: number): void {
+    applyPose(this.rig, this.clip, f, { limbs: this.limbs })
+    this.showProps(this.clip, f)
+  }
+  /** The chosen stretch, or everything. */
+  get stretch(): readonly [number, number] {
+    const [a, b] = this.range ?? [0, this.clip.length]
+    return [Math.min(a, this.clip.length), Math.min(b, this.clip.length)]
+  }
+  setRange(range: readonly [number, number] | undefined): void {
+    const [a, b] = (range ?? [0, 0]).map((f) => Math.max(0, Math.min(this.clip.length, Math.round(f)))) as [number, number]
+    this.range = range && a !== b ? [Math.min(a, b), Math.max(a, b)] : undefined
+    this.emit('select')
   }
   setFrame(f: number, keepPlaying = false): void {
     const next = Math.max(0, Math.min(this.clip.length, keepPlaying ? f : Math.round(f)))
@@ -223,8 +244,19 @@ export class Editor {
       return
     }
     let clip = this.clip
-    for (const [i, c] of changes) clip = C.writeKey(clip, trackId(this.rig.nodes[i]!.key, c), f, readChannel(this.rig, i, c), restValue(this.rig, i, c))
+    const spread = this.spread(f)
+    for (const [i, c, value] of changes.map(([i, c]) => [i, c, readChannel(this.rig, i, c)] as const)) {
+      const id = trackId(this.rig.nodes[i]!.key, c)
+      clip = spread ? M.spreadKey(this.rig, clip, id, f, value, restValue(this.rig, i, c), spread) : C.writeKey(clip, id, f, value, restValue(this.rig, i, c))
+    }
     this.setClip(clip, label)
+  }
+  private spread(f: number): M.Spread | undefined {
+    const { mode, fade } = this.reachOf
+    if (mode === 'frame') return undefined
+    if (mode === 'around') return { from: f, to: f, fade: Math.max(1, fade) }
+    const [from, to] = this.stretch
+    return { from, to, fade, same: mode === 'same' }
   }
   private limbBones = (l: Limb): [number, Channel][] => [[l.upper, 'q'], [l.middle, 'q'], [l.end, 'q']]
 
@@ -279,7 +311,8 @@ export class Editor {
       return
     }
     const rest = this.rig.morphs.find((m) => m.name === name)?.rest ?? 0
-    this.setClip(C.writeKey(this.clip, id, this.wholeFrame, [value], [rest]), 'Change face')
+    const spread = this.spread(this.wholeFrame)
+    this.setClip(spread ? M.spreadKey(this.rig, this.clip, id, this.wholeFrame, [value], [rest], spread) : C.writeKey(this.clip, id, this.wholeFrame, [value], [rest]), 'Change face')
   }
   morphValue(name: string): number {
     const m = this.rig.morphs.find((x) => x.name === name)
@@ -446,6 +479,7 @@ export class Editor {
   private switchTo(clips: readonly Clip[], active: string, label: string): void {
     this.pending.clear()
     this.selectedKeys = new Set()
+    this.range = undefined
     this.frame = 0
     this.commit({ ...this.doc, clips, active }, label)
     this.emit('frame')
@@ -489,14 +523,69 @@ export class Editor {
     const before = count(this.clip)
     const tracks = Object.fromEntries(
       Object.entries(this.clip.tracks).map(([id, t]) => {
-        const node = this.rig.byKey.get(id.slice(0, -2))
-        const scale = node === undefined ? 1 : worldScale(this.rig.nodes[node]!.object.parent)
-        return [id, reduceTrack(t, id.endsWith('|q'), id.endsWith('|q') ? 0.009 : id.endsWith('|p') ? (this.rig.height * 0.0015) / scale : 0.01)]
+        return [id, reduceTrack(t, id.endsWith('|q'), M.tolerance(this.rig, id))]
       }),
     )
     this.setClip({ ...this.clip, tracks }, 'Simplify keys')
     this.selectedKeys = new Set()
     return { before, after: count(this.clip) }
+  }
+
+  // ---------- action ----------
+
+  /** For tools that change the clip in one go: the frame and the chosen stretch stay inside it. */
+  private rework(clip: Clip, label: string, range?: readonly [number, number]): void {
+    if (this.playing) this.setPlaying(false)
+    this.pending.clear()
+    this.selectedKeys = new Set()
+    if (clip.length !== this.clip.length || range) this.range = range
+    this.frame = Math.min(this.wholeFrame, clip.length)
+    this.setClip(clip, label)
+  }
+  /** Turns the whole body round or over between two frames. Distances are in metres. */
+  spin(o: Omit<M.Spin, 'from' | 'to'>, [from, to] = this.stretch): void {
+    this.rework(M.spin(this.rig, this.clip, { ...o, from, to, hop: (o.hop ?? 0) * this.metre, ...(o.travel ? { travel: o.travel.clone().multiplyScalar(this.metre) } : {}) }), o.kind === 'turn' ? 'Spin' : 'Flip')
+  }
+  changeSpeed(speed: number, ramp: number, [from, to] = this.stretch): void { this.rework(M.changeSpeed(this.rig, this.clip, from, to, speed, ramp), 'Change speed') }
+  hitPause(frames: number, frame = this.wholeFrame): void { this.rework(M.hitPause(this.rig, this.clip, frame, Math.max(1, Math.round(frames))), 'Pause on a hit') }
+  cut([from, to] = this.stretch): void {
+    const at = this.wholeFrame - from
+    this.rework(M.cut(this.clip, from, to), 'Cut')
+    this.setFrame(Math.max(0, Math.min(to - from, at)))
+  }
+  scaleTravel(times: number, [from, to] = this.stretch): void { this.rework(M.scaleTravel(this.rig, this.clip, from, to, times), 'Change travel') }
+  turnAll(degrees: number): void { this.rework(M.turnAll(this.rig, this.clip, degrees), 'Face another way') }
+  keepStill(bones: readonly number[], catchUp: number, [from, to] = this.stretch): void {
+    const caught = Math.min(this.clip.length, to + Math.max(1, Math.round(catchUp)))
+    this.rework(M.keepStill(this.rig, this.clip, bones, from, to, caught), 'Hold still')
+  }
+  /** Some bones follow another animation from a frame on. Returns the last frame it changes. */
+  layer(source: Clip, o: M.Layer): number {
+    const r = M.layer(this.rig, this.clip, source, o)
+    this.rework(r.clip, `Add from ${source.name}`, [o.at, r.end])
+    return r.end
+  }
+  /** Plays another animation after this one. Returns the frame where it starts. */
+  join(next: Clip, o: M.Join): number {
+    // What the first one left somewhere is back in its usual place, unless the second one says otherwise.
+    const back = this.props.filter((p) => this.clip.holds?.some((h) => h.prop === p.id) && !C.holdAt(next, p.id, 0)).map((p) => ({ prop: p.id, f: 0, bone: p.bone, at: p.at, turn: p.turn }))
+    const r = M.join(this.rig, this.clip, back.length ? { ...next, holds: [...back, ...(next.holds ?? [])] } : next, o, this.limbs)
+    this.rework(r.clip, `Join ${next.name}`)
+    return r.start
+  }
+  /** Speed of a bone, or of the far end of a prop, in metres per second. */
+  measure(what: { bone: number } | { prop: string }): M.Speeds {
+    const object = 'prop' in what ? this.held.get(what.prop)?.object : undefined
+    const tip = object && farEnd(object)
+    try {
+      const r = M.speeds(this.clip, (f) => {
+        this.pose(f)
+        return object && tip ? object.localToWorld(tip.clone()) : worldPos(this.rig.nodes['bone' in what ? what.bone : 0]!.object)
+      })
+      return { ...r, peak: r.peak / this.metre }
+    } finally {
+      this.refresh()
+    }
   }
 
   // ---------- props ----------
@@ -538,8 +627,36 @@ export class Editor {
     this.setClip(clip, 'Close hand')
     return true
   }
+  /**
+   * Leaves a prop on another bone (or takes it away) for a stretch: a sword in its scabbard until it is
+   * drawn. It stays exactly where it was on the frame where it changes hands: the end of a stretch that
+   * starts at 0, otherwise the start.
+   */
+  leaveProp(id: string, bone: number | null, [from, to]: readonly [number, number | null] = this.stretch, as?: number): boolean {
+    const p = this.props.find((x) => x.id === id)
+    const object = this.held.get(id)?.object
+    if (!p || !object) return false
+    const until = to !== null && to >= this.clip.length ? null : to
+    let place: Pick<Hold, 'at' | 'turn'> = { at: p.at, turn: p.turn }
+    if (bone !== null && !(as === undefined && this.rig.nodes[bone]!.key === p.bone)) {
+      this.pose(as ?? (from === 0 && until !== null ? until : from))
+      place = stayOn(this.rig, bone, object, this.metre)
+    }
+    this.setClip(C.setHold(this.clip, { prop: id, f: from, bone: bone === null ? null : this.rig.nodes[bone]!.key, ...place }, until, { bone: p.bone, at: p.at, turn: p.turn }), `Move ${p.name}`)
+    this.refresh()
+    return true
+  }
+  keepProp(id: string): void { this.setClip(C.clearHolds(this.clip, id), 'Keep prop in place') }
+  private showProps(clip: Clip | undefined, f: number): void {
+    for (const { prop, object } of this.held.values()) showProp(this.rig, prop, object, this.metre, clip && C.holdAt(clip, prop.id, f))
+  }
+  /** Props that change hands in one of these clips need keys of their own in the file. */
+  private movers(clips: readonly Clip[]): Movers | undefined {
+    const objects = [...this.held.values()].filter(({ prop }) => clips.some((c) => c.holds?.some((h) => h.prop === prop.id))).map((h) => h.object)
+    return objects.length ? { objects, show: (clip, f) => this.showProps(clip, f) } : undefined
+  }
   get propObjects(): readonly Object3D[] { return [...this.held.values()].map((h) => h.object) }
-  removeProp(id: string): void { this.commit({ ...this.doc, props: this.props.filter((p) => p.id !== id) }, 'Remove prop') }
+  removeProp(id: string): void { this.commit({ ...this.doc, clips: this.doc.clips.map((c) => C.clearHolds(c, id)), props: this.props.filter((p) => p.id !== id) }, 'Remove prop') }
 
   /** Makes the scene match the list of props. */
   private hangProps(): void {
@@ -567,16 +684,20 @@ export class Editor {
     }
   }
   /** The model's own file with the props added to it. */
-  private async withProps(file: ArrayBuffer, nodeOf: NonNullable<LoadedModel['nodeOf']>): Promise<ArrayBuffer> {
-    if (!this.held.size) return file
+  private async withProps(file: ArrayBuffer, nodeOf: NonNullable<LoadedModel['nodeOf']>): Promise<{ file: ArrayBuffer; nodes: ReadonlyMap<Object3D, number> }> {
+    const nodes = new Map<Object3D, number>()
+    if (!this.held.size) return { file, nodes }
     const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js')
     let out = file
     for (const { object } of this.held.values()) {
       const node = nodeOf(object.parent!)
       if (node === undefined) continue
-      out = attachGlb(out, (await new GLTFExporter().parseAsync(object.clone(), { binary: true, trs: true })) as ArrayBuffer, node)
+      const part = (await new GLTFExporter().parseAsync(object.clone(), { binary: true, trs: true })) as ArrayBuffer
+      const [before, mine] = [readGlb(out).json, readGlb(part).json as { scene?: number; scenes?: { nodes?: number[] }[] }]
+      nodes.set(object, (before.nodes?.length ?? 0) + (mine.scenes?.[mine.scene ?? 0]?.nodes?.[0] ?? 0))
+      out = attachGlb(out, part, node)
     }
-    return out
+    return { file: out, nodes }
   }
 
   // ---------- animations from other files ----------
@@ -649,6 +770,7 @@ export class Editor {
     this.pending.clear()
     this.selectedKeys = new Set()
     this.selected = -1
+    this.range = undefined
     this.frame = 0
     this.dirty = false
     this.emit('model')
@@ -673,6 +795,8 @@ export class Editor {
   async exportModel(all: boolean, format: ExportFormat = 'glb'): Promise<{ data: ArrayBuffer; ext: string; lossless: boolean; skippedPictures: number }> {
     const clips = all ? this.clips : [this.clip]
     const { rig, model, limbs } = this
+    const movers = this.movers(clips)
+    this.showProps(undefined, 0)
     try {
       if (format !== 'glb') {
         let skippedPictures = 0
@@ -682,14 +806,15 @@ export class Editor {
           return found
         }
         const { exportFbx } = await import('../core/fbx')
-        const data = await exportFbx(rig, clips, { limbs, unit: model.unit, ...(format === 'fbx' ? { mesh: { image } } : {}) })
+        const data = await exportFbx(rig, clips, { limbs, unit: model.unit, ...(movers ? { movers } : {}), ...(format === 'fbx' ? { mesh: { image } } : {}) })
         return { data, ext: 'fbx', lossless: false, skippedPictures }
       }
       if (model.nodeOf && model.file.data) {
-        const data = injectAnimations(await this.withProps(model.file.data, model.nodeOf), clips.map((c) => bakeForFile(rig, c, limbs, model.nodeOf!)))
+        const { file, nodes } = await this.withProps(model.file.data, model.nodeOf)
+        const data = injectAnimations(file, clips.map((c) => bakeForFile(rig, c, limbs, (o) => nodes.get(o) ?? model.nodeOf!(o), movers)))
         return { data, ext: model.file.name.toLowerCase().endsWith('.vrm') ? 'vrm' : 'glb', lossless: true, skippedPictures: 0 }
       }
-      const animations = clips.map((c) => bakeForThree(rig, c, limbs)).filter((c) => c.tracks.length)
+      const animations = clips.map((c) => bakeForThree(rig, c, limbs, movers)).filter((c) => c.tracks.length)
       const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js')
       const parent = rig.root.parent
       parent?.remove(rig.root)
@@ -709,8 +834,16 @@ export class Editor {
   }
 }
 
-function worldScale(o: { getWorldScale(v: Vector3): Vector3 } | null): number {
-  return o ? Math.max(1e-9, o.getWorldScale(new Vector3()).x) : 1
+/** The end of a prop that is furthest from where it is held, like the point of a sword. */
+function farEnd(object: Object3D): Vector3 {
+  object.updateMatrixWorld(true)
+  const toLocal = object.matrixWorld.clone().invert()
+  const [far, v] = [new Vector3(), new Vector3()]
+  object.traverse((o) => {
+    const at = (o as Mesh).isMesh ? (o as Mesh).geometry.getAttribute('position') : undefined
+    for (let k = 0; at && k < at.count; k++) if (v.fromBufferAttribute(at, k).applyMatrix4(o.matrixWorld).applyMatrix4(toLocal).lengthSq() > far.lengthSq()) far.copy(v)
+  })
+  return far
 }
 
 /** A short squat and wave with both feet pinned, so the timeline and pins make sense at first sight. */

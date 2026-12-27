@@ -1,5 +1,5 @@
 import { setKey } from './curve'
-import { newId, parseTrackId, type Clip, type Ease, type Pin, type Track } from './types'
+import { newId, parseTrackId, type Clip, type Ease, type Hold, type Pin, type Track } from './types'
 
 export function emptyClip(name: string, fps = 30, length = 60): Clip {
   return { id: newId('clip'), name, fps, length, loop: true, tracks: {}, pins: [] }
@@ -110,7 +110,7 @@ export function setLength(clip: Clip, length: number): Clip {
     if (left.length) tracks[id] = left.length === t.length ? t : left
   }
   const pins = clip.pins.filter((p) => p.start <= n).map((p) => (p.end !== null && p.end > n ? { ...p, end: null } : p))
-  return { ...clip, length: n, tracks, pins }
+  return { ...clip, length: n, tracks, pins, ...mapHolds(clip, (f) => (f <= n ? f : undefined)) }
 }
 
 /** Changes the frame rate and keeps the timing: a key at one second stays at one second. */
@@ -131,6 +131,7 @@ export function setFps(clip: Clip, fps: number): Clip {
     length: Math.max(1, at(clip.length)),
     tracks,
     pins: clip.pins.map((p) => ({ ...p, start: at(p.start), end: p.end === null ? null : Math.max(at(p.start) + 1, at(p.end)) })),
+    ...mapHolds(clip, at),
   }
 }
 
@@ -176,3 +177,38 @@ export function pinWeight(clip: Clip, pin: Pin, f: number): number {
 }
 
 export const isRotation = (id: string): boolean => parseTrackId(id).channel === 'q'
+
+// ---------- props that change hands ----------
+
+/** Where a prop is at a frame, or undefined for its usual place. */
+export const holdAt = (clip: Clip, prop: string, f: number): Hold | undefined => clip.holds?.findLast((h) => h.prop === prop && h.f <= f + 1e-6)
+
+const inOrder = (holds: readonly Hold[]): Pick<Clip, 'holds'> => {
+  const out: Hold[] = []
+  for (const h of [...holds].sort((a, b) => a.f - b.f)) {
+    // Going where it already is says nothing.
+    const now = out.findLast((x) => x.prop === h.prop)
+    if (!now || now.bone !== h.bone || (h.bone !== null && [...h.at, ...h.turn].some((x, k) => x !== [...now.at, ...now.turn][k]))) out.push(h)
+  }
+  return { holds: out }
+}
+
+/** Moves every change of hands to another frame, or drops it. When two land on one frame the later one counts. */
+export function mapHolds(clip: Clip, to: (f: number) => number | undefined): Pick<Clip, 'holds'> {
+  if (!clip.holds?.length) return {}
+  const next = new Map<string, Hold>()
+  for (const h of clip.holds) {
+    const f = to(h.f)
+    if (f !== undefined) next.set(`${h.prop}@${f}`, { ...h, f })
+  }
+  return inOrder([...next.values()])
+}
+
+/** Puts a prop somewhere else from `start` up to (not including) `end`; then it goes back to where it would have been. */
+export function setHold(clip: Clip, hold: Hold, end: number | null, usual: Omit<Hold, 'f' | 'prop'>): Clip {
+  const all = clip.holds ?? []
+  const after = end === null || end > clip.length ? undefined : { ...(holdAt(clip, hold.prop, end) ?? { prop: hold.prop, ...usual }), f: end }
+  const rest = all.filter((h) => h.prop !== hold.prop || h.f < hold.f || (after && h.f > after.f))
+  return { ...clip, ...inOrder([...rest, hold, ...(after ? [after] : [])]) }
+}
+export const clearHolds = (clip: Clip, prop: string): Clip => (clip.holds?.some((h) => h.prop === prop) ? { ...clip, holds: clip.holds.filter((h) => h.prop !== prop) } : clip)

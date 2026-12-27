@@ -1,5 +1,6 @@
 import { BufferGeometry, CylinderGeometry, Float32BufferAttribute, Group, Matrix4, Mesh, MeshStandardMaterial, Quaternion, Box3, Euler, Vector3, type Object3D } from 'three'
 import type { HumanSlot, Rig } from './rig'
+import type { Clip, Hold } from './types'
 
 type Three = readonly [number, number, number]
 
@@ -48,6 +49,14 @@ export function seat(rig: Rig, i: number): { matrix: Matrix4; hand: boolean } {
 export function placeProp(rig: Rig, prop: Prop, object: Object3D, metre: number): void {
   const i = rig.byKey.get(prop.bone)
   if (i === undefined) return
+  onBone(rig, i, prop, metre).decompose(object.position, object.quaternion, object.scale)
+  if (object.parent !== rig.nodes[i]!.object) rig.nodes[i]!.object.add(object)
+  object.updateMatrixWorld(true)
+}
+
+type Place = Pick<Prop, 'at' | 'turn' | 'size'>
+/** Where a prop is, seen from the bone it is on. */
+function onBone(rig: Rig, i: number, prop: Place, metre: number): Matrix4 {
   const node = rig.nodes[i]!
   const parent = new Matrix4().compose(node.restWorldP, node.restWorldQ, node.object.getWorldScale(new Vector3()))
   const own = new Matrix4().compose(
@@ -55,10 +64,37 @@ export function placeProp(rig: Rig, prop: Prop, object: Object3D, metre: number)
     new Quaternion().setFromEuler(new Euler(...(prop.turn.map((d) => (d * Math.PI) / 180) as [number, number, number]), 'YXZ')),
     new Vector3().setScalar(Math.max(1e-4, prop.size) * metre),
   )
-  parent.invert().multiply(seat(rig, i).matrix).multiply(own).decompose(object.position, object.quaternion, object.scale)
-  if (object.parent !== node.object) node.object.add(object)
+  return parent.invert().multiply(seat(rig, i).matrix).multiply(own)
+}
+
+/**
+ * Shows a prop where it is at a frame. It stays a child of its usual bone, so a finished file has it
+ * once, and moves there as if it were on the other one. The body has to be posed already.
+ */
+export function showProp(rig: Rig, prop: Prop, object: Object3D, metre: number, now: Hold | undefined): void {
+  placeProp(rig, prop, object, metre)
+  if (!now) return
+  if (now.bone === null) object.scale.multiplyScalar(1e-4)
+  else {
+    const i = rig.byKey.get(now.bone)
+    if (i === undefined || !object.parent) return
+    object.parent.matrixWorld.clone().invert().multiply(rig.nodes[i]!.object.matrixWorld).multiply(onBone(rig, i, { ...now, size: prop.size }, metre)).decompose(object.position, object.quaternion, object.scale)
+  }
   object.updateMatrixWorld(true)
 }
+
+/** The numbers that keep a prop exactly where it is now, once it is on another bone. */
+export function stayOn(rig: Rig, i: number, object: Object3D, metre: number): Pick<Hold, 'at' | 'turn'> {
+  const none = onBone(rig, i, { at: [0, 0, 0], turn: [0, 0, 0], size: 1 }, metre)
+  const [p, q, s] = [new Vector3(), new Quaternion(), new Vector3()]
+  rig.nodes[i]!.object.matrixWorld.clone().multiply(none).invert().multiply(object.matrixWorld).decompose(p, q, s)
+  const e = new Euler().setFromQuaternion(q, 'YXZ')
+  // `none` is in metres already.
+  return { at: p.toArray(), turn: [e.x, e.y, e.z].map((r) => (r * 180) / Math.PI) as [number, number, number] }
+}
+
+/** Props that change hands, for the exporters. `show` without an animation puts them in their usual place. */
+export interface Movers { readonly objects: readonly Object3D[]; show(clip: Clip | undefined, f: number): void }
 
 /**
  * Models of swords and tools point every which way. Turns one so its long side is up, with the end

@@ -1,5 +1,6 @@
 import { AnimationClip, NumberKeyframeTrack, QuaternionKeyframeTrack, VectorKeyframeTrack, type KeyframeTrack, type Mesh, type Object3D } from 'three'
 import { applyPose, resetPose } from './pose'
+import type { Movers } from './props'
 import type { Limb, Rig } from './rig'
 import type { BakedAnimation, BakedChannel } from './glb'
 import { newId, trackId, type Channel, type Clip, type Track } from './types'
@@ -11,7 +12,7 @@ interface Baked {
 }
 
 /** The finished motion, one pose per frame, with pins already worked in. */
-export function bake(rig: Rig, clip: Clip, limbs: readonly Limb[] = rig.limbs): Baked {
+export function bake(rig: Rig, clip: Clip, limbs: readonly Limb[] = rig.limbs, movers?: Movers): Baked {
   const frames = clip.length + 1
   const times = Float32Array.from({ length: frames }, (_, f) => f / clip.fps)
   const pinned = new Set(limbs.filter((l) => clip.pins.some((p) => p.limb === l.id)).flatMap((l) => [l.upper, l.middle, l.end]))
@@ -20,10 +21,12 @@ export function bake(rig: Rig, clip: Clip, limbs: readonly Limb[] = rig.limbs): 
       .filter((c) => clip.tracks[trackId(n.key, c)] || (c === 'q' && pinned.has(i)))
       .map((channel) => ({ object: n.object, channel, values: new Float32Array(frames * (channel === 'q' ? 4 : 3)) })),
   )
+  for (const object of movers?.objects ?? []) for (const channel of ['p', 'q', 's'] as const) nodes.push({ object, channel, values: new Float32Array(frames * (channel === 'q' ? 4 : 3)) })
   const meshes = new Set(rig.morphs.filter((m) => clip.tracks[trackId(m.name, 'w')]).flatMap((m) => m.places.map((p) => p.mesh)))
   const weights = [...meshes].map((mesh) => ({ mesh, values: new Float32Array(frames * mesh.morphTargetInfluences!.length) }))
   for (let f = 0; f < frames; f++) {
     applyPose(rig, clip, f, { limbs })
+    movers?.show(clip, f)
     for (const n of nodes) {
       const o = n.object
       if (n.channel === 'q') {
@@ -37,14 +40,15 @@ export function bake(rig: Rig, clip: Clip, limbs: readonly Limb[] = rig.limbs): 
   }
   resetPose(rig)
   rig.root.updateMatrixWorld(true)
+  movers?.show(undefined, 0)
   return { times, nodes, weights }
 }
 
 const PATHS = { p: 'translation', q: 'rotation', s: 'scale' } as const
 
 /** For writing back into the model's own file. `nodeOf` gives each object's node number there. */
-export function bakeForFile(rig: Rig, clip: Clip, limbs: readonly Limb[], nodeOf: (o: Object3D) => number | undefined): BakedAnimation {
-  const b = bake(rig, clip, limbs)
+export function bakeForFile(rig: Rig, clip: Clip, limbs: readonly Limb[], nodeOf: (o: Object3D) => number | undefined, movers?: Movers): BakedAnimation {
+  const b = bake(rig, clip, limbs, movers)
   const channels: BakedChannel[] = []
   for (const n of b.nodes) {
     const node = nodeOf(n.object)
@@ -61,8 +65,8 @@ export function bakeForFile(rig: Rig, clip: Clip, limbs: readonly Limb[], nodeOf
   return { name: clip.name, times: b.times, channels }
 }
 
-export function bakeForThree(rig: Rig, clip: Clip, limbs: readonly Limb[]): AnimationClip {
-  const b = bake(rig, clip, limbs)
+export function bakeForThree(rig: Rig, clip: Clip, limbs: readonly Limb[], movers?: Movers): AnimationClip {
+  const b = bake(rig, clip, limbs, movers)
   const tracks: KeyframeTrack[] = b.nodes.map((n) =>
     n.channel === 'q'
       ? new QuaternionKeyframeTrack(`${n.object.uuid}.quaternion`, b.times, n.values)

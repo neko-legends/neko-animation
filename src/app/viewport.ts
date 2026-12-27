@@ -197,7 +197,7 @@ export class Viewport {
   async sheet(frames: readonly number[], looks: readonly Look[], size: number, close?: number): Promise<Uint8Array> {
     const { ed } = this
     const { rig } = ed
-    const pose = (f: number): void => { applyPose(rig, ed.clip, f, { limbs: ed.limbs }) }
+    const pose = (f: number): void => ed.pose(f)
     const box = new Box3()
     // One steady camera, unless the character travels so far that it would look tiny.
     const spots = frames.map((f) => { pose(f); return this.spot() })
@@ -511,7 +511,7 @@ export class Viewport {
           m.castShadow = false
           m.receiveShadow = false
         })
-        this.ghosts.push({ root, frame: -1, nodes: ed.rig.nodes.map((n) => to[from.indexOf(n.object)]!) })
+        this.ghosts.push({ root, frame: -1, nodes: [...ed.rig.nodes.map((n) => n.object), ...ed.propObjects].map((o) => to[from.indexOf(o)]!) })
         this.scene.add(root)
       }
     }
@@ -522,11 +522,11 @@ export class Viewport {
       const t = targets[k]
       g.root.visible = t !== undefined
       if (t === undefined) return
-      applyPose(ed.rig, ed.clip, t, { limbs: ed.limbs })
-      ed.rig.nodes.forEach((n, i) => {
-        g.nodes[i]!.position.copy(n.object.position)
-        g.nodes[i]!.quaternion.copy(n.object.quaternion)
-        g.nodes[i]!.scale.copy(n.object.scale)
+      ed.pose(t)
+      ;[...ed.rig.nodes.map((n) => n.object), ...ed.propObjects].forEach((o, i) => {
+        g.nodes[i]!.position.copy(o.position)
+        g.nodes[i]!.quaternion.copy(o.quaternion)
+        g.nodes[i]!.scale.copy(o.scale)
       })
       g.root.updateMatrixWorld(true)
     })

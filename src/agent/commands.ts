@@ -2,8 +2,9 @@ import { Quaternion, Vector3 } from 'three'
 import * as C from '../core/clip'
 import { HAND_SHAPES, type HandShape } from '../core/hands'
 import { worldPos } from '../core/ik'
+import { PARTS, partBones, SPINS, type BodyPart } from '../core/moves'
 import type { Limb } from '../core/rig'
-import { parseTrackId, type Ease } from '../core/types'
+import { parseTrackId, type Clip, type Ease } from '../core/types'
 import type { Editor, ExportFormat } from '../app/editor'
 import type { Look, Viewport } from '../app/viewport'
 import { inspect } from './inspect'
@@ -48,7 +49,43 @@ const PATH = str('Full path on this computer.')
 const LOOKS = ['front', 'back', 'left', 'right', 'top', 'three-quarter', 'keep'] as const
 const EASES = ['auto', 'linear', 'smooth', 'hold'] as const
 
+const OVER = {
+  over: { ...list({ type: 'integer' }, 'First and last frame this counts for, like [20, 34]. Use it to correct recorded motion, which has a key on every frame.'), minItems: 2, maxItems: 2 },
+  fade: int('With over, or on its own around the frame: frames over which it wears off. Default 6.'),
+  hold: yes('With over: exactly this pose all the way, instead of the same change added to the motion.'),
+}
+const STRETCH = { from: int('First frame. Default 0.'), to: int('Last frame. Default the end.') }
+const PART = one(PARTS, 'Part of the body, with everything that hangs from it.')
+const BONES = list({ type: 'string' }, 'Or these bones only.')
+
 // ---------- finding things ----------
+
+function another(ed: Editor, name: string): Clip {
+  const c = ed.clips.find((x) => x.name === name)
+  if (!c) throw new Error(`No animation called "${name}". There is: ${ed.clips.map((x) => x.name).join(', ')}.`)
+  return c
+}
+function stretch(ed: Editor, a: { from?: number; to?: number }): [number, number] {
+  const [from, to] = [a.from ?? 0, a.to ?? ed.clip.length]
+  if (from < 0 || to > ed.clip.length || from >= to) throw new Error(`Frames ${from} to ${to} do not fit in this animation (0 to ${ed.clip.length}).`)
+  return [from, to]
+}
+function some(ed: Editor, a: { part?: string; bones?: string[] }): number[] {
+  if (!a.part === !a.bones) throw new Error('Give either "part" or "bones".')
+  const found = a.bones ? a.bones.map((b) => bone(ed, b)) : partBones(ed.rig, a.part as BodyPart)
+  if (!found.length) throw new Error(`This model has no ${a.part}. Name the bones instead.`)
+  return found
+}
+/** Lets a change count for more than one frame, only while it is made. */
+function widely<T>(ed: Editor, a: { over?: number[]; fade?: number; hold?: boolean }, run: () => T): T {
+  if (!a.over && a.fade === undefined) return run()
+  const was = { reachOf: ed.reachOf, range: ed.range }
+  if (a.over) stretch(ed, { from: Math.min(...a.over), to: Math.max(...a.over) })
+  ed.reachOf = { mode: a.over ? (a.hold ? 'same' : 'range') : 'around', fade: Math.max(0, a.fade ?? 6) }
+  if (a.over) ed.range = [Math.min(...a.over), Math.max(...a.over)]
+  try { return run() } finally { Object.assign(ed, was) }
+}
+const short = (ed: Editor): Json => ({ animation: ed.clip.name, length: ed.clip.length, fps: ed.clip.fps, frame: ed.wholeFrame })
 
 const plain = (s: string): string => s.toLowerCase().replace(/^mixamorig\d*:/, '').replace(/[^a-z0-9]/g, '')
 
@@ -168,8 +205,9 @@ export const COMMANDS: Record<string, Command> = {
   prop: {
     about: 'Puts something in a hand or on another bone: the built-in sword, or a GLB or FBX model without bones. It is exported with the character. In a hand, up is along the handle past the thumb and forward is where the knuckles point.', file: 'in', required: ['action'],
     args: {
-      action: one(['add', 'change', 'remove', 'list'], 'add without path gives the sword.'), path: PATH, name: str('Which prop, for change and remove.'), bone: str('Default right hand.'),
+      action: one(['add', 'change', 'remove', 'list', 'leave', 'always'], 'add without path gives the sword. leave puts it on another bone for some frames, or takes it away with bone "none": a sword in its scabbard until it is drawn (from 0 to the drawing frame, bone hips), a knife that is thrown (from the throw, bone none). It stays exactly where it is on the frame where it changes hands. always undoes that.'), path: PATH, name: str('Which prop, for change and remove.'), bone: str('Default right hand.'),
       at: spot('Shift from where it sits by itself. In a hand:'), turn: { ...TURN, description: 'Degrees: pitch + tips it forward past the knuckles, yaw + rolls it in the hand, roll + tilts it sideways.' }, size: num('1 is as made.'), grip: yes('Close the fingers around it for the whole of the open animation.'),
+      from: int('leave: first frame. Default 0.'), to: int('leave: frame where it goes back. Leave out for the end.'), as_at: int('leave: take the place it has on this frame. Default: to if from is 0, otherwise from.'),
     },
     run: async ({ ed, view }, a) => {
       if (a.path && !a.files) throw new Error('A prop from a file cannot be added inside a batch. Use prop on its own.')
@@ -178,6 +216,14 @@ export const COMMANDS: Record<string, Command> = {
       if (a.size !== undefined && a.size <= 0) throw new Error('size has to be more than 0.')
       const found = a.action === 'add' ? await ed.addProp(bone(ed, a.bone ?? 'right hand'), a.files?.[0], view.renderer) : ed.props.find((p) => p.name === a.name) ?? (a.name === undefined && ed.props.length === 1 ? ed.props[0] : undefined)
       if (!found) throw new Error(`No prop called "${a.name ?? ''}". There is: ${ed.props.map((p) => p.name).join(', ') || 'none'}.`)
+      if (a.action === 'always') { ed.keepProp(found.id); return all() }
+      if (a.action === 'leave') {
+        if (!a.bone) throw new Error('Give the "bone" to leave it on, or "none".')
+        const [from, to] = stretch(ed, a)
+        if (a.as_at !== undefined && (a.as_at < 0 || a.as_at > ed.clip.length)) throw new Error('as_at is outside this animation.')
+        ed.leaveProp(found.id, a.bone === 'none' ? null : bone(ed, a.bone), [from, a.to === undefined ? null : to], a.as_at)
+        return { changesHands: ed.clip.holds?.map((x) => ({ prop: ed.props.find((p) => p.id === x.prop)?.name, from: x.f, on: x.bone === null ? 'none' : ed.rig.nodes[ed.rig.byKey.get(x.bone) ?? -1]?.label })) ?? [] }
+      }
       if (a.action === 'remove') ed.removeProp(found.id)
       else ed.changeProp(found.id, {
         ...(a.at ? { at: a.at } : {}), ...(a.size !== undefined ? { size: a.size } : {}), ...(a.action === 'change' && a.bone ? { bone: ed.rig.nodes[bone(ed, a.bone)]!.key } : {}),
@@ -226,7 +272,7 @@ export const COMMANDS: Record<string, Command> = {
   frame: { about: 'Goes to a frame, or plays and stops in the open window.', args: { frame: FRAME, play: yes('true plays, false stops.') }, quiet: true, run: (app, a) => { go(app.ed, a.frame); if (a.play !== undefined) app.ed.setPlaying(a.play); return { frame: app.ed.wholeFrame, playing: app.ed.playing } } },
   turn: {
     about: 'Turns bones and keys them: spine, chest, neck, head, shoulders, tail, ears. Angles are measured from the resting pose, in the directions the character faces, whatever the bone\'s own axes are. For arms and legs use reach.',
-    args: { frame: FRAME, bones: { type: 'object', description: 'Bone name to angles, like {"spine1": {"pitch": 15}, "head": {"yaw": -30}}.', additionalProperties: TURN }, add: yes('Add to the pose it has now instead of starting from the resting pose.') },
+    args: { frame: FRAME, bones: { type: 'object', description: 'Bone name to angles, like {"spine1": {"pitch": 15}, "head": {"yaw": -30}}.', additionalProperties: TURN }, add: yes('Add to the pose it has now instead of starting from the resting pose.'), ...OVER },
     required: ['bones'],
     run: ({ ed }, a) => {
       go(ed, a.frame)
@@ -236,14 +282,14 @@ export const COMMANDS: Record<string, Command> = {
         // As if everything above this bone were at rest, so each angle means the same in any pose.
         const above = n.restWorldQ.clone().multiply(n.rest.q.clone().invert())
         const local = above.clone().invert().multiply(turnOf(ed, t)).multiply(above).multiply(a.add ? n.object.quaternion : n.rest.q)
-        ed.setLocal(i, 'q', local.normalize().toArray())
+        widely(ed, a, () => ed.setLocal(i, 'q', local.normalize().toArray()))
       }
       return { frame: ed.wholeFrame, turned: Object.keys(a.bones) }
     },
   },
   reach: {
     about: 'Puts a hand or foot somewhere; the whole arm or leg follows, and it is keyed. On a pinned limb this moves the pin.',
-    args: { frame: FRAME, limb: str('left-hand, right-hand, left-foot, right-foot, or one made with ik_limb.'), to: spot('A place.'), by: spot('A distance.'), from: one(['now', 'rest'], 'Where "by" starts. Default now.'), angle: { ...TURN, description: `Angle of the hand or foot itself. Left out, a hand follows its forearm and a foot keeps its angle. ${TURN.description}` }, bend: { ...spot(''), description: 'Direction the elbow or knee should point, as [left, up, forward]. [0, -1, 0] points it down.' } },
+    args: { frame: FRAME, limb: str('left-hand, right-hand, left-foot, right-foot, or one made with ik_limb.'), to: spot('A place.'), by: spot('A distance.'), from: one(['now', 'rest'], 'Where "by" starts. Default now.'), angle: { ...TURN, description: `Angle of the hand or foot itself. Left out, a hand follows its forearm and a foot keeps its angle. ${TURN.description}` }, bend: { ...spot(''), description: 'Direction the elbow or knee should point, as [left, up, forward]. [0, -1, 0] points it down.' }, ...OVER },
     required: ['limb'],
     run: ({ ed }, a) => {
       go(ed, a.frame)
@@ -255,17 +301,17 @@ export const COMMANDS: Record<string, Command> = {
         const turned = a.angle ? turnOf(ed, a.angle).multiply(o.restWorldQ) : o.object.getWorldQuaternion(new Quaternion())
         const pin = ed.pinOf(l.id)
         ed.keepAngle = a.angle !== undefined || l.kind !== 'arm'
-        ed.moveTip(l, at, turned)
+        widely(ed, a, () => ed.moveTip(l, at, turned))
         if (pin && a.angle) ed.changePin(pin.id, { rot: turned.toArray() as [number, number, number, number] })
       }
-      if (a.bend) ed.swivelLimb(l, bendAngle(ed, l, toScene(ed, a.bend)))
+      if (a.bend) widely(ed, a, () => ed.swivelLimb(l, bendAngle(ed, l, toScene(ed, a.bend))))
       const off = at ? worldPos(o.object).distanceTo(at) * metres(ed) : 0
       return { frame: ed.wholeFrame, at: fromScene(ed, worldPos(o.object)), ...(off > 0.002 ? { tooFarBy: Math.round(off * 1000) / 1000, advice: 'Out of reach. Move the body closer or pick a nearer place.' } : {}) }
     },
   },
   move: {
     about: 'Moves the body (hips by default) and keys it. Pinned hands and feet stay where they are, so pin the feet before a squat or a sway.',
-    args: { frame: FRAME, bone: str('hips by default.'), to: spot('A place.'), by: spot('A distance.'), from: one(['now', 'rest'], 'Where "by" starts. Default now.') },
+    args: { frame: FRAME, bone: str('hips by default.'), to: spot('A place.'), by: spot('A distance.'), from: one(['now', 'rest'], 'Where "by" starts. Default now.'), ...OVER },
     run: ({ ed }, a) => {
       go(ed, a.frame)
       const i = bone(ed, a.bone ?? 'hips')
@@ -273,13 +319,13 @@ export const COMMANDS: Record<string, Command> = {
       if (!ed.movable(i)) throw new Error('Only the hips or a bone at the top of the skeleton can be moved. Use turn for this one.')
       const o = ed.rig.nodes[i]!.object
       const at = target(ed, i, a)
-      ed.setLocal(i, 'p', (o.parent ? o.parent.worldToLocal(at) : at).toArray())
+      widely(ed, a, () => ed.setLocal(i, 'p', (o.parent ? o.parent.worldToLocal(at) : at).toArray()))
       return { frame: ed.wholeFrame, at: fromScene(ed, worldPos(o)), outOfReach: ed.missed }
     },
   },
   hand: {
     about: 'Shapes the fingers and keys them.',
-    args: { frame: FRAME, side: one(['left', 'right', 'both'], 'Which hand.'), shape: one(Object.keys(HAND_SHAPES), 'A ready-made shape.'), fingers: { type: 'object', description: 'Or your own: 0 straight, 1 closed. Fingers left out keep the shape, or are straight.', additionalProperties: false, properties: Object.fromEntries(['thumb', 'index', 'middle', 'ring', 'little'].map((f) => [f, num('0 to 1')])) } },
+    args: { frame: FRAME, side: one(['left', 'right', 'both'], 'Which hand.'), shape: one(Object.keys(HAND_SHAPES), 'A ready-made shape.'), fingers: { type: 'object', description: 'Or your own: 0 straight, 1 closed. Fingers left out keep the shape, or are straight.', additionalProperties: false, properties: Object.fromEntries(['thumb', 'index', 'middle', 'ring', 'little'].map((f) => [f, num('0 to 1')])) }, ...OVER },
     required: ['side'],
     run: ({ ed }, a) => {
       go(ed, a.frame)
@@ -288,7 +334,7 @@ export const COMMANDS: Record<string, Command> = {
       const sides = a.side === 'both' ? (['left', 'right'] as const) : [a.side as 'left' | 'right']
       for (const s of sides) {
         if (!ed.rig.human.has(`${s}:index1`)) throw new Error(`This model has no finger bones on its ${s} hand.`)
-        ed.hand(s, shape)
+        widely(ed, a, () => ed.hand(s, shape))
       }
       return { frame: ed.wholeFrame, shape }
     },
@@ -388,6 +434,61 @@ export const COMMANDS: Record<string, Command> = {
       }
       ed.selectKeys(new Set())
       return { keys: names.size, keyFrames: C.keyFrames(ed.clip) }
+    },
+  },
+  spin: {
+    about: 'Turns the whole body round or over between two frames: a spinning cut, a backflip, a cartwheel. Arms and legs keep doing what they do, so start from a jump or a swing. With lean, a turn becomes a tilted circle that rises from the ground.', required: ['kind', 'from', 'to'],
+    args: { kind: one(SPINS, 'turn goes round, + turns to the character\'s left. side-flip + goes to its left.'), ...STRETCH, turns: num('Default 1. Minus goes the other way. Only turn may be a part of a turn.'), lean: num('turn: degrees the circle tips.'), lean_to: num('turn: where the head goes, 0 ahead, 90 to its left, 180 back.'), softness: num('0 even speed to 1 soft start and stop. Default 0.5.'), hop: num('Metres higher at the middle.'), travel: spot('Where it ends up from where it would have been, as a distance.') },
+    run: ({ ed }, a) => {
+      const [from, to] = stretch(ed, a)
+      ed.spin({ kind: a.kind, turns: a.turns ?? 1, ...(a.lean !== undefined ? { lean: a.lean } : {}), ...(a.lean_to !== undefined ? { leanTo: a.lean_to } : {}), ...(a.softness !== undefined ? { softness: a.softness } : {}), ...(a.hop !== undefined ? { hop: a.hop } : {}), ...(a.travel ? { travel: toScene(ed, a.travel).multiplyScalar(metres(ed)) } : {}) }, [from, to])
+      const pace = Math.round((Math.abs(a.turns ?? 1) * 360) / (to - from))
+      return { ...short(ed), degreesEachFrame: pace, ...(pace > 45 ? { advice: 'That is fast for this frame rate. Set fps to 60 first for a smoother file.' } : {}) }
+    },
+  },
+  speed: {
+    about: 'Plays some frames faster or slower, or stops on one frame for a moment when a hit lands. Give "speed" with from and to, or "pause" with frame. Everything after it moves along.',
+    args: { ...STRETCH, speed: num('0.5 is half as fast, 2 is twice as fast.'), ramp: int('Frames at each end over which the speed changes. Default 0.'), pause: int('Frames to stop.'), frame: int('pause: where. Default the current frame.') },
+    run: ({ ed }, a) => {
+      if ((a.speed === undefined) === (a.pause === undefined)) throw new Error('Give either "speed" or "pause".')
+      if (a.pause !== undefined) { if (a.pause < 1) throw new Error('pause has to be at least 1.'); go(ed, a.frame); ed.hitPause(a.pause) } else ed.changeSpeed(a.speed, Math.max(0, a.ramp ?? 0), stretch(ed, a))
+      return short(ed)
+    },
+  },
+  cut: { about: 'Keeps only these frames of the open animation.', args: STRETCH, run: ({ ed }, a) => { ed.cut(stretch(ed, a)); return short(ed) } },
+  travel: { about: 'Makes the body cover more or less ground between two frames. What comes after moves along.', required: ['times'], args: { ...STRETCH, times: num('1 is as it is, 0 stays on the spot, 0.5 goes half as far.') }, run: ({ ed }, a) => { ed.scaleTravel(a.times, stretch(ed, a)); return short(ed) } },
+  face_way: { about: 'Turns a whole animation to face another way, with the path it takes, about the spot where it starts.', required: ['degrees'], args: { degrees: num('+ turns to the character\'s left.') }, run: ({ ed }, a) => { ed.turnAll(a.degrees); return short(ed) } },
+  borrow: {
+    about: 'Part of the body does what it does in another animation, for a while: a throwing arm during a flip, for example.', required: ['animation'],
+    args: { animation: str('The one to take it from.'), part: PART, bones: BONES, at: int('Frame here where it starts. Default the current one.'), from: int('Its first frame. Default 0.'), to: int('Its last frame. Default its end.'), blend: int('Frames to blend in and out. Default 6.'), strength: num('0 to 1. Default 1.') },
+    run: ({ ed }, a) => {
+      const c = another(ed, a.animation)
+      const [from, to] = [a.from ?? 0, a.to ?? c.length]
+      if (from < 0 || to > c.length || from >= to) throw new Error(`Frames ${from} to ${to} do not fit in "${c.name}" (0 to ${c.length}).`)
+      go(ed, a.at)
+      const at = ed.wholeFrame
+      return { ...short(ed), from: at, to: ed.layer(c, { bones: some(ed, a), at, from, to, blend: Math.max(0, a.blend ?? 6), ...(a.strength !== undefined ? { strength: Math.max(0, Math.min(1, a.strength)) } : {}) }) }
+    },
+  },
+  join: {
+    about: 'Plays another animation after the open one, starting from the place where it ends. Copy the open one first if you want to keep it. Pins are worked into the keys.', required: ['animation'],
+    args: { animation: str('The one that follows.'), blend: int('Frames in which one turns into the other. Default 6.'), turn: num('Degrees to turn the second one to its left.'), match_facing: yes('Turn the second one so its hips face where the first one ends. Leave it off for moves made to face the same way.') },
+    run: ({ ed }, a) => { const at = ed.join(another(ed, a.animation), { blend: Math.max(1, a.blend ?? 6), ...(a.turn !== undefined ? { turn: a.turn } : {}), face: a.match_facing === true }); return { ...short(ed), startsAt: at } },
+  },
+  keep_still: {
+    about: 'Part of the body waits while the rest goes on, then catches up: arms that hold a blade out while the body spins.', required: ['from', 'to'],
+    args: { part: PART, bones: BONES, ...STRETCH, catch_up: int('Frames it takes to catch up after "to". Default 8.') },
+    run: ({ ed }, a) => { const s = stretch(ed, a); if (s[1] >= ed.clip.length) throw new Error('Leave some frames after "to" to catch up.'); ed.keepStill(some(ed, a), a.catch_up ?? 8, s); return short(ed) },
+  },
+  measure: {
+    about: 'How fast a bone, or the far end of a prop, moves: the fastest frame, and the stretches where it really swings. That is where a hit, a throw or a pause belongs.', quiet: true,
+    args: { bone: str('Which bone. Default right hand.'), prop: str('Or which prop, measured at its far end.') },
+    run: ({ ed }, a) => {
+      const p = a.prop === undefined ? undefined : ed.props.find((x) => x.name === a.prop)
+      if (a.prop !== undefined && !p) throw new Error(`No prop called "${a.prop}". There is: ${ed.props.map((x) => x.name).join(', ') || 'none'}.`)
+      const r = ed.measure(p ? { prop: p.id } : { bone: bone(ed, a.bone ?? 'right hand') })
+      ed.emit('frame')
+      return { fastestFrame: r.fastest, metresPerSecond: Math.round(r.peak * 100) / 100, fast: r.fast, highestFrame: r.highest, lowestFrame: r.lowest }
     },
   },
   tidy: {

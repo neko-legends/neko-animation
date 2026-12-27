@@ -188,7 +188,7 @@ function helpDialog(): void {
     ['Space', 'Play or pause'], ['← →', 'One frame back or forward (Shift: ten)'], [', .', 'Previous or next key'], ['Home End', 'First or last frame'],
     ['Ctrl+I', 'Import animations from other files'], ['K', 'Save the whole pose (Shift+K: only the selected bone)'], ['W E', 'Move or rotate'], ['I', 'IK on or off for the selected limb'], ['P', 'Pin or let go of the selected hand or foot'],
     ['Del', 'Delete the selected keys'], ['Ctrl+C Ctrl+V', 'Copy and paste keys, or the whole pose if no keys are selected'], ['Ctrl+Z Ctrl+Shift+Z', 'Undo and redo'],
-    ['B G T', 'Bones, ghosts, trail'], ['1 3 4 7 F', 'Front, side, back, top, fit'], ['Ctrl+wheel', 'Zoom the timeline'],
+    ['B G T', 'Bones, ghosts, trail'], ['1 3 4 7 F', 'Front, side, back, top, fit'], ['Ctrl+wheel', 'Zoom the timeline'], ['Shift+drag', 'On the ruler: choose frames for the Action tools (Esc: none)'],
   ]
   const d = h('dialog', { id: 'help' },
     h('header', {}, h('h1', {}, 'How it works'), h('button', { type: 'button', 'aria-label': 'Close', onclick: () => d.close() }, icon('close'))),
@@ -197,6 +197,7 @@ function helpDialog(): void {
       h('li', {}, 'Drag a square handle to move a hand or foot. With ', h('b', {}, 'IK'), ' on, the whole arm or leg follows. Drag a knee or elbow to swing it.'),
       h('li', {}, h('b', {}, 'Pin'), ' a foot and it stays exactly there while you move the body. Go to a later frame and press Pin again to let go. Drag the ends of the bar in the timeline to change when.'),
       h('li', {}, h('b', {}, 'Import'), ' adds animations from other files to this character, even when they were made for a different skeleton. Under Props you can put a sword or your own model in a hand.'),
+      h('li', {}, h('b', {}, 'Action'), ' is for fights and stunts: choose frames with Shift on the ruler, then spin, flip, speed up, pause on a hit, or build one move out of several. To correct recorded motion, change “This frame” beside Key pose to one of the wider choices first.'),
       h('li', {}, 'Export gives you the model with its animations as GLB or FBX, for Unity, Unreal, Godot, Blender or the web. “FBX, animation only” leaves the model out, for a character your game already has.')),
     h('table', {}, ...keys.map(([k, t]) => h('tr', {}, h('th', {}, ...k.split(' ').flatMap((x) => [h('kbd', {}, x), ' '])), h('td', {}, t)))))
   d.addEventListener('click', (e) => { if (e.target === d) d.close() })
@@ -251,7 +252,7 @@ window.addEventListener('keydown', (e) => {
     b: () => ed.setView({ bones: !ed.view.bones }), g: () => ed.setView({ ghosts: !ed.view.ghosts }), t: () => ed.setView({ trail: !ed.view.trail }),
     f: () => view.look('keep'), 1: () => view.look('front'), 3: () => view.look('left'), 4: () => view.look('back'), 7: () => view.look('top'),
     Delete: () => ed.deleteSelectedKeys(), Backspace: () => ed.deleteSelectedKeys(),
-    Escape: () => { ed.selectKeys(new Set()); ed.select(-1) },
+    Escape: () => { ed.setRange(undefined); ed.selectKeys(new Set()); ed.select(-1) },
     '?': () => ($('help') as HTMLDialogElement).showModal(),
   }
   const run = actions[key]

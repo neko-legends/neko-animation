@@ -1,6 +1,6 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { BUILT_IN, type Prop } from './props'
-import type { Clip, Ease, Pin, Track } from './types'
+import type { Clip, Ease, Hold, Pin, Track } from './types'
 
 export interface ProjectState {
   readonly clips: readonly Clip[]
@@ -105,6 +105,10 @@ function checkClip(c: Record<string, unknown>, n: number): Clip {
       lockRot: p.lockRot !== false,
       ease: Math.max(0, num(p.ease, 0)),
     }))
+  const holds = (Array.isArray(c.holds) ? (c.holds as Record<string, unknown>[]) : [])
+    .filter((x) => x && typeof x.prop === 'string' && Number.isInteger(x.f) && (x.f as number) >= 0 && (x.f as number) <= length && (x.bone === null || typeof x.bone === 'string') && vec(x.at, 3) && vec(x.turn, 3))
+    .map((x): Hold => ({ prop: x.prop as string, f: x.f as number, bone: x.bone as string | null, at: x.at as Hold['at'], turn: x.turn as Hold['turn'] }))
+    .sort((a, b) => a.f - b.f)
   return {
     id: typeof c.id === 'string' ? c.id : `clip-${n}`,
     name: typeof c.name === 'string' ? c.name : `Animation ${n + 1}`,
@@ -113,5 +117,6 @@ function checkClip(c: Record<string, unknown>, n: number): Clip {
     loop: c.loop !== false,
     tracks,
     pins,
+    ...(holds.length ? { holds } : {}),
   }
 }

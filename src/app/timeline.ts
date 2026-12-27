@@ -10,7 +10,8 @@ const ROW = 20
 
 interface Row {
   readonly label: string
-  readonly kind: 'all' | 'pins' | 'group' | 'track'
+  readonly kind: 'all' | 'pins' | 'prop' | 'group' | 'track'
+  readonly prop?: string
   readonly tracks: readonly string[]
   readonly limb?: string
   readonly group?: string
@@ -19,6 +20,7 @@ interface Row {
 
 type Drag =
   | { kind: 'scrub' }
+  | { kind: 'range'; from: number }
   | { kind: 'keys'; from: Clip; names: ReadonlySet<string>; startX: number; moved: boolean }
   | { kind: 'box'; x0: number; y0: number; x1: number; y1: number; add: boolean }
   | { kind: 'pin'; pin: Pin; edge: 'start' | 'end' }
@@ -96,6 +98,7 @@ export class Timeline {
     const ids = Object.keys(ed.clip.tracks)
     const rows: Row[] = [{ label: 'All keys', kind: 'all', tracks: ids }]
     for (const l of ed.limbs) rows.push({ label: `${l.label} pin`, kind: 'pins', tracks: [], limb: l.id, node: l.end })
+    for (const p of ed.props) if (ed.clip.holds?.some((x) => x.prop === p.id)) rows.push({ label: `${p.name} is on`, kind: 'prop', tracks: [], prop: p.id })
     const groups = new Map<string, { id: string; node: number; label: string }[]>()
     for (const id of ids) {
       const { node, channel } = parseTrackId(id)
@@ -167,6 +170,11 @@ export class Timeline {
     if (e.button !== 0) return
     const row = this.rows[this.rowAt(y)]
     if (y < RULER && x >= LABELS) {
+      if (e.shiftKey) {
+        this.drag = { kind: 'range', from: this.frameAt(x) }
+        ed.setRange(undefined)
+        return
+      }
       this.drag = { kind: 'scrub' }
       ed.setFrame(this.frameAt(x))
       return
@@ -220,6 +228,7 @@ export class Timeline {
       return
     }
     if (d.kind === 'scrub') ed.setFrame(this.frameAt(x))
+    else if (d.kind === 'range') ed.setRange([d.from, this.frameAt(x)])
     else if (d.kind === 'keys') {
       if (!d.moved && Math.abs(x - d.startX) < 4) return
       d.moved = true
@@ -336,6 +345,25 @@ export class Timeline {
       }
       ctx.fillStyle = c.line
       ctx.fillRect(LABELS, y + ROW - 1, w, 1)
+      if (row.kind === 'prop') {
+        const p = ed.props.find((q) => q.id === row.prop)
+        const on = [{ f: 0, bone: p?.bone ?? null }, ...(clip.holds ?? []).filter((q) => q.prop === row.prop)]
+        on.forEach((q, k) => {
+          const end = on[k + 1]?.f ?? clip.length
+          if (end <= q.f) return
+          const [a, b] = [this.x(q.f), this.x(end)]
+          ctx.fillStyle = q.bone === null ? c.dim : q.bone === p?.bone ? c.accent : c.text
+          ctx.globalAlpha = 0.35
+          ctx.beginPath()
+          ctx.roundRect(a + 1, y + 3, Math.max(3, b - a - 2), ROW - 7, 4)
+          ctx.fill()
+          ctx.globalAlpha = 1
+          ctx.fillStyle = c.text
+          const label = q.bone === null ? 'gone' : (ed.rig.nodes[ed.rig.byKey.get(q.bone) ?? -1]?.label ?? q.bone).replace(/^mixamorig\d*:/, '')
+          if (b - a > 34) ctx.fillText(short(ctx, label, b - a - 14), Math.max(a, LABELS) + 7, mid)
+        })
+        return
+      }
       if (row.kind === 'pins') {
         const color = row.limb!.startsWith('right') ? c.right : row.limb!.startsWith('left') ? c.left : c.accent
         for (const pin of clip.pins) {
@@ -396,6 +424,13 @@ export class Timeline {
     ctx.beginPath()
     ctx.rect(LABELS, 0, w - LABELS, ht)
     ctx.clip()
+    if (ed.range) {
+      const [a, b] = [this.x(ed.range[0]), this.x(ed.range[1])]
+      ctx.fillStyle = `color-mix(in srgb, ${c.accent} 13%, transparent)`
+      ctx.fillRect(a, RULER, b - a, ht)
+      ctx.fillStyle = `color-mix(in srgb, ${c.accent} 42%, transparent)`
+      ctx.fillRect(a, 2, b - a, RULER - 4)
+    }
     ctx.fillStyle = c.dim
     for (let f = Math.ceil(from / step) * step; f <= to; f += step) if (Math.abs(this.x(f) + 9 - this.x(ed.frame)) > 26) ctx.fillText(String(f), this.x(f) + 3, RULER / 2)
     const px = this.x(ed.frame)

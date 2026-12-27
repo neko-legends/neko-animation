@@ -5,6 +5,7 @@ import {
 import { bake } from './bake'
 import { C, CREATION_TIME, D, doubles, FBX_VERSION, FILE_ID, floats, I, ints, L, longs, named, node, R, S, writeFbxFile, type FbxNode, type FbxValue } from './fbx-file'
 import { resetPose } from './pose'
+import type { Movers } from './props'
 import type { Limb, Rig } from './rig'
 import type { Clip } from './types'
 
@@ -16,6 +17,7 @@ export interface FbxOptions {
   readonly mesh?: { readonly image?: (t: Texture) => Promise<FbxImage | undefined> }
   /** Centimetres in one unit of the model: 100 for models made in metres. */
   readonly unit?: number
+  readonly movers?: Movers
 }
 
 type Attribute = BufferAttribute | InterleavedBufferAttribute
@@ -45,10 +47,11 @@ export async function exportFbx(rig: Rig, clips: readonly Clip[], options: FbxOp
   const limbs = options.limbs ?? rig.limbs
   // FBX is measured in centimetres; readers disagree on how to treat any other unit.
   const unit = options.unit ?? 100
-  const baked = clips.map((c) => ({ clip: c, motion: bake(rig, c, limbs) }))
+  const baked = clips.map((c) => ({ clip: c, motion: bake(rig, c, limbs, options.movers) }))
   // Baking ends in the resting pose. Everything below that reads the pose happens before the first pause.
   resetPose(rig)
   rig.root.updateMatrixWorld(true)
+  options.movers?.show(undefined, 0)
 
   const objects: FbxNode[] = []
   const links: FbxNode[] = []
@@ -257,7 +260,8 @@ export async function exportFbx(rig: Rig, clips: readonly Clip[], options: FbxOp
     }
     const moving = new Map(motion.nodes.map((n) => [`${n.object.uuid}${n.channel}`, n.values]))
     // Every bone gets keys, moving or not, so the pose is complete when the take is used on its own.
-    for (const n of rig.nodes) {
+    const moved = (options.movers?.objects ?? []).map((object) => ({ object, rest: { p: object.position, q: object.quaternion } }))
+    for (const n of [...rig.nodes, ...moved]) {
       const target = modelIds.get(n.object)
       if (target === undefined) continue
       const [p, q, s] = (['p', 'q', 's'] as const).map((c) => moving.get(n.object.uuid + c))
@@ -340,11 +344,13 @@ export async function exportFbx(rig: Rig, clips: readonly Clip[], options: FbxOp
 /** Hands out names, numbering any that were used before. */
 function distinct(fallback: string): (wanted: string) => string {
   const used = new Set<string>()
+  // Some readers drop these signs, and then "Sword 2" and "Sword_2" would be one and the same.
+  const plain = (name: string): string => name.replace(/\s/g, '_').replace(/[[\].:/]/g, '')
   return (wanted) => {
     const base = wanted || fallback
     let name = base
-    for (let n = 2; used.has(name); n++) name = `${base}_${n}`
-    used.add(name)
+    for (let n = 2; used.has(plain(name)); n++) name = `${base}_${n}`
+    used.add(plain(name))
     return name
   }
 }
