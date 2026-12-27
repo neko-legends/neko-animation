@@ -1,6 +1,6 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { BUILT_IN, type Prop } from './props'
-import type { Clip, Ease, Hold, Pin, Track } from './types'
+import { EASES, type Clip, type Ease, type Hold, type Pin, type Track } from './types'
 
 export interface ProjectState {
   readonly clips: readonly Clip[]
@@ -60,7 +60,6 @@ export function unpackProject(file: Uint8Array): { state: ProjectState; model: M
 
 const num = (v: unknown, or: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : or)
 const vec = (v: unknown, size: number): boolean => Array.isArray(v) && v.length === size && v.every((x) => Number.isFinite(x))
-const EASES: readonly Ease[] = ['auto', 'linear', 'smooth', 'hold']
 
 /** Reads saved state carefully: a hand-edited or damaged file must not break the editor. */
 export function checkState(raw: Record<string, unknown>): ProjectState {

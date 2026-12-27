@@ -4,7 +4,7 @@ import { HAND_SHAPES, type HandShape } from '../core/hands'
 import { worldPos } from '../core/ik'
 import { PARTS, partBones, SPINS, type BodyPart } from '../core/moves'
 import type { Limb } from '../core/rig'
-import { parseTrackId, type Clip, type Ease } from '../core/types'
+import { EASES, parseTrackId, type Clip, type Ease } from '../core/types'
 import type { Editor, ExportFormat } from '../app/editor'
 import type { Look, Viewport } from '../app/viewport'
 import { inspect } from './inspect'
@@ -47,7 +47,6 @@ const TURN: Schema = {
 const FRAME = int('Frame to work on. Leave out for the current frame.')
 const PATH = str('Full path on this computer.')
 const LOOKS = ['front', 'back', 'left', 'right', 'top', 'three-quarter', 'keep'] as const
-const EASES = ['auto', 'linear', 'smooth', 'hold'] as const
 
 const OVER = {
   over: { ...list({ type: 'integer' }, 'First and last frame this counts for, like [20, 34]. Use it to correct recorded motion, which has a key on every frame.'), minItems: 2, maxItems: 2 },
@@ -404,7 +403,7 @@ export const COMMANDS: Record<string, Command> = {
   },
   keys: {
     about: 'Lists, deletes, moves or copies keys, or changes how they ease.', required: ['action'],
-    args: { action: one(['list', 'delete', 'move', 'copy', 'ease'], 'What to do.'), frames: { ...list({ type: 'integer' }, 'First and last frame, like [10, 30]. Default all.'), minItems: 1, maxItems: 2 }, bones: list({ type: 'string' }, 'Only these bones or face shapes.'), by: int('move: how many frames later (minus is earlier).'), to: int('copy: frame where the copy starts.'), ease: one(EASES, 'auto flows through, smooth stops softly, linear is even, hold jumps at the next key.') },
+    args: { action: one(['list', 'delete', 'move', 'copy', 'ease'], 'What to do.'), frames: { ...list({ type: 'integer' }, 'First and last frame, like [10, 30]. Default all.'), minItems: 1, maxItems: 2 }, bones: list({ type: 'string' }, 'Only these bones or face shapes.'), by: int('move: how many frames later (minus is earlier).'), to: int('copy: frame where the copy starts.'), ease: one(EASES, 'auto flows through, smooth starts and stops softly, in starts slow and ends fast (a strike), out starts fast and ends slow (a landing), linear is even, hold jumps at the next key.') },
     run: ({ ed }, a) => {
       const names = keysIn(ed, a)
       if (a.action === 'list') {
@@ -434,6 +433,17 @@ export const COMMANDS: Record<string, Command> = {
       }
       ed.selectKeys(new Set())
       return { keys: names.size, keyFrames: C.keyFrames(ed.clip) }
+    },
+  },
+  tween: {
+    about: 'The way from one key pose to the next. You only make the key poses; the frames between are filled in. "ease" shapes the time between the poses around a frame. "between" adds a pose there: 0 like the one before, 1 like the one after.', required: ['frame'],
+    args: { frame: int('A frame between two key poses.'), ease: one(EASES, 'in starts slow and ends fast (a strike), out starts fast and ends slow (a landing), smooth does both, auto flows through, linear is even, hold jumps.'), between: num('Below 0 winds up further back, above 1 goes past. From -0.5 to 1.5.') },
+    run: ({ ed }, a) => {
+      if (a.ease === undefined && a.between === undefined) throw new Error('Give "ease" or "between".')
+      go(ed, a.frame)
+      if (a.ease !== undefined) ed.easeHere(a.ease as Ease)
+      if (a.between !== undefined) ed.inBetween(Math.max(-0.5, Math.min(1.5, a.between)))
+      return { frame: ed.wholeFrame, keyFrames: C.keyFrames(ed.clip) }
     },
   },
   spin: {

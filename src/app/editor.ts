@@ -11,6 +11,7 @@ import * as M from '../core/moves'
 import { anchorPin, applyPose, keyLimb, reach, readChannel, restValue, swivel } from '../core/pose'
 import { packProject, unpackProject, type ModelFile, type ProjectState, type PropFiles } from '../core/project'
 import { BUILT_IN, makeSword, placeProp, seat, showProp, standUp, stayOn, type Movers, type Prop } from '../core/props'
+import { inBetween, posesAround, setEaseAt } from '../core/tween'
 import { borrowRest, findRest, retarget } from '../core/retarget'
 import { customLimb, type Limb } from '../core/rig'
 import { newId, trackId, type Channel, type Clip, type Ease, type Hold, type Pin } from '../core/types'
@@ -461,6 +462,17 @@ export class Editor {
     this.setClip(r.clip, 'Move keys')
   }
   easeSelectedKeys(e: Ease): void { this.setClip(C.setEase(this.clip, this.selectedKeys, e), 'Change easing') }
+  /** Shapes the time between the poses around the current frame. */
+  easeHere(e: Ease): void {
+    if (!posesAround(this.clip, this.wholeFrame + 0.5)) throw new Error('This frame is not between two key poses.')
+    this.setClip(setEaseAt(this.clip, this.wholeFrame, e), 'Change easing')
+  }
+  /** Keys a pose between the ones around the current frame: 0 like the one before, 1 like the one after. */
+  inBetween(w: number): void {
+    if (!posesAround(this.clip, this.wholeFrame)) throw new Error('This frame is not between two key poses.')
+    this.pending.clear()
+    this.setClip(inBetween(this.clip, this.wholeFrame, w), 'In-between')
+  }
   copySelectedKeys(): boolean {
     if (!this.selectedKeys.size) return false
     this.copiedKeys = C.copyKeys(this.clip, this.selectedKeys)

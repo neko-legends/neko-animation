@@ -10,7 +10,8 @@ Animate any rigged 3D model in your browser or as a desktop app: a timeline, IK 
 - **Finds the arms and legs by itself** from the bone names used by Mixamo, Blender/Rigify, Unreal, VRoid, 3ds Max Biped and VRM.
 - **IK you can switch on or off for each hand and foot.** Drag the hand and the arm follows. Drag the knee or elbow to swing it. Any other bone can become an IK limb too, for tails, wings and animal legs.
 - **A pin for each hand and foot.** Pin a foot on one frame, move the body, and the foot does not slide. Pins are bars on the timeline: drag the ends to change when they hold. They can hold the angle too, and ease in or out.
-- **Timeline:** drag, box-select, copy, paste and delete keys; four kinds of easing; loop; several animations per model; frame rate and length.
+- **Key pose to key pose.** You make the poses that matter and the app fills in the frames between. Each stretch shows its easing on the timeline: start slow and end fast for a strike, start fast and end slow for a landing. The **Tween** slider adds a pose between two others, or winds up and overshoots past them.
+- **Timeline:** drag, box-select, copy, paste and delete keys; six kinds of easing; loop; several animations per model; frame rate and length.
 - **Posing tools:** auto-key, copy and paste pose, flip left and right, hand shapes, face shapes, ghosts of the previous and next key, and a motion trail.
 - **Imports animations from other files onto your character.** Press Import or drop FBX, GLB or VRM files on the window, many at once if you like. They can be made for a different skeleton: other bone names (Mixamo, 3ds Max Biped, Unreal, Rigify and more), other proportions, arms out or down when built. Standing feet stay standing, and hands that hold one handle stay together. Then edit them like your own.
 - **Props:** put the built-in sword, or your own GLB or FBX model, in a hand or on any bone, and close the fingers around it. It is exported with the character.
@@ -42,7 +43,7 @@ Install it from [Neko Legends Control Center](https://github.com/neko-legends/ne
 
 ## AI assistants
 
-An AI can use the whole app, not only a part of it: open and export files, pose, IK, pins, hands, faces, keys, easing, several animations, undo. It can also **look** at its work (`picture` gives one sheet of the frames and sides it asks for) and **measure** it (`check` finds feet that slide or sink, pins out of reach, jumps, and loops that do not meet). `import` and `prop` bring in ready-made motion and put things in hands. `spin`, `speed`, `cut`, `travel`, `face_way`, `borrow`, `join`, `keep_still` and `measure` build action moves; `turn`, `reach`, `move` and `hand` take `over`, `fade` and `hold` to correct recorded motion.
+An AI can use the whole app, not only a part of it: open and export files, pose, IK, pins, hands, faces, keys, tweens and easing, several animations, undo. It can also **look** at its work (`picture` gives one sheet of the frames and sides it asks for) and **measure** it (`check` finds feet that slide or sink, pins out of reach, jumps, and loops that do not meet). `import` and `prop` bring in ready-made motion and put things in hands. `spin`, `speed`, `cut`, `travel`, `face_way`, `borrow`, `join`, `keep_still` and `measure` build action moves; `turn`, `reach`, `move` and `hand` take `over`, `fade` and `hold` to correct recorded motion.
 
 If Neko Animation is open, the AI works in that window. You watch, keep working, and every change it makes is one Undo. If it is closed, the AI gets a hidden window of its own.
 

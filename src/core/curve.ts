@@ -40,9 +40,24 @@ function slope(prev: number, cur: number, next: number, dtPrev: number, dtNext: 
   return Math.sign(m) * Math.min(Math.abs(m), limit)
 }
 
-const sameValue = (a: Key, b: Key, quat: boolean): boolean => {
-  const v = near(a.v, b.v, quat)
-  return a.v.every((x, i) => Math.abs(x - v[i]!) < 1e-4)
+export const sameValue = (a: readonly number[], b: readonly number[], quat: boolean): boolean => {
+  const v = near(a, b, quat)
+  return a.every((x, i) => Math.abs(x - v[i]!) < 1e-4)
+}
+
+/** How far along the way to the next key the motion is. `auto` also looks at the keys around, so this is only its shape. */
+export function easeTime(e: Ease, t: number): number {
+  if (e === 'hold') return t < 1 ? 0 : 1
+  if (e === 'linear') return t
+  if (e === 'in') return t * t * t
+  if (e === 'out') return 1 - (1 - t) ** 3
+  return t * t * (3 - 2 * t)
+}
+
+/** A value on the way from `a` (0) to `b` (1), or a little before or past them. */
+export function blendValue(a: readonly number[], b: readonly number[], w: number, quat: boolean): number[] {
+  const to = near(a, b, quat)
+  return quat ? slerp(a, to, w) : a.map((x, k) => x + (to[k]! - x) * w)
 }
 
 /**
@@ -62,12 +77,8 @@ export function sampleTrack(track: Track, f: number, quat: boolean, loopLength?:
   const av = a.v
   const bv = near(av, b.v, quat)
   if (a.e === 'hold' || t === 0) return [...av]
-  if (a.e === 'smooth') t = t * t * (3 - 2 * t)
-  if (a.e !== 'auto') {
-    const out = quat ? slerp(av, bv, t) : av.map((x, k) => x + (bv[k]! - x) * t)
-    return out
-  }
-  const wraps = loopLength !== undefined && last > 1 && track[0]!.f === 0 && track[last]!.f === loopLength && sameValue(track[0]!, track[last]!, quat)
+  if (a.e !== 'auto') return blendValue(av, bv, easeTime(a.e, t), quat)
+  const wraps = loopLength !== undefined && last > 1 && track[0]!.f === 0 && track[last]!.f === loopLength && sameValue(track[0]!.v, track[last]!.v, quat)
   const before = i > 0 ? track[i - 1]! : wraps ? track[last - 1]! : undefined
   const after = i + 1 < last ? track[i + 2]! : wraps ? track[1]! : undefined
   const pv = before && near(av, before.v, quat)
@@ -152,7 +163,7 @@ export function reduceTrack(track: Track, quat: boolean, tolerance: number): Tra
     }
     if (!add.length) {
       // A value that never changes needs a single key.
-      if (kept.length === 2 && sameValue(kept[0]!, kept[1]!, quat)) return [kept[0]!]
+      if (kept.length === 2 && sameValue(kept[0]!.v, kept[1]!.v, quat)) return [kept[0]!]
       return thin(kept, order)
     }
     for (const i of add) keep.add(i)

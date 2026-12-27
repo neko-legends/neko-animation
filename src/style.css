@@ -45,6 +45,18 @@ button:disabled { opacity: 0.4; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .toggle[aria-pressed='true'] { background: color-mix(in srgb, var(--accent) 30%, var(--bg)); border-color: var(--accent); }
 .primary { background: var(--accent); color: var(--bg); font-weight: 600; }
+/* Lists in the colours of the app, where the browser can. */
+@supports (appearance: base-select) {
+  select, ::picker(select) { appearance: base-select; }
+  select { display: inline-flex; align-items: center; min-width: 0; }
+  select > button, selectedcontent { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  select::picker-icon { content: '▾'; margin-left: auto; padding-left: 6px; color: var(--dim); }
+  ::picker(select) { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px; box-shadow: 0 8px 24px rgb(0 0 0 / 40%); }
+  option { border-radius: 5px; padding: 4px 10px; min-height: 0; }
+  option:hover, option:focus-visible { background: color-mix(in srgb, var(--accent) 26%, var(--bg)); outline: none; }
+  option::checkmark { display: none; }
+  option:checked { color: var(--accent); }
+}
 input[type='range'] { width: 100%; accent-color: var(--accent); }
 input[type='checkbox'] { accent-color: var(--accent); }
 
@@ -58,6 +70,8 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .play { min-width: 40px; }
 .wanted { background: var(--accent); color: var(--bg); }
 .menu { max-width: 88px; }
+.tween select { width: 148px; }
+.tween input { width: 104px; }
 
 aside { background: var(--panel); overflow-y: auto; min-height: 0; display: flex; flex-direction: column; }
 #left { border-right: 1px solid var(--line); }

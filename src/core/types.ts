@@ -1,5 +1,6 @@
 /** How a key travels to the next one. */
-export type Ease = 'auto' | 'linear' | 'smooth' | 'hold'
+export type Ease = 'auto' | 'linear' | 'smooth' | 'in' | 'out' | 'hold'
+export const EASES: readonly Ease[] = ['auto', 'smooth', 'in', 'out', 'linear', 'hold']
 
 export interface Key {
   /** Frame number (whole). */

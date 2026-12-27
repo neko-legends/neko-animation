@@ -19,6 +19,7 @@ import { makeSword, placeProp, seat, standUp, type Prop } from '../src/core/prop
 import { checkState, packProject, unpackProject } from '../src/core/project'
 import { buildRig, customLimb, keepTopMotion, type Limb, type Rig } from '../src/core/rig'
 import { borrowRest, findRest, retarget } from '../src/core/retarget'
+import { easeAt, inBetween, posesAround, setEaseAt } from '../src/core/tween'
 import { trackId, type Clip, type Pin, type Track } from '../src/core/types'
 
 const v = (x: number, y: number, z: number): Vector3 => new Vector3(x, y, z)
@@ -33,6 +34,39 @@ const pinHere = (clip: Clip, id: string, start: number, stop: number | null, eas
   const o = rig.nodes[limb(id).end]!.object
   return addPin(clip, { limb: id, start, end: stop, pos: worldPos(o).toArray(), rot: worldRot(o).toArray() as unknown as Pin['rot'], lockRot: true, ease })
 }
+describe('tweens', () => {
+  const arm = trackId('Spine', 'p')
+  const still = trackId('Hips', 'p')
+  const two = (): Clip => {
+    let c = emptyClip('t', 30, 20)
+    for (const f of [0, 10]) c = writeKey(writeKey(c, still, f, [1, 1, 1]), arm, f, [f / 10, 0, 0])
+    return c
+  }
+  const x = (c: Clip, f: number): number => sampleTrack(c.tracks[arm]!, f, false)![0]!
+  it('starts slow for a strike and fast for a landing, and always arrives', () => {
+    const [strike, land] = [setEaseAt(two(), 5, 'in'), setEaseAt(two(), 5, 'out')]
+    expect(x(strike, 5)).toBeCloseTo(0.125)
+    expect(x(land, 5)).toBeCloseTo(0.875)
+    for (const c of [strike, land]) expect([x(c, 0), x(c, 10)]).toEqual([0, 1])
+    expect(easeAt(strike, 3)).toBe('in')
+    expect(easeAt(strike, 10)).toBeUndefined()
+  })
+  it('puts a pose between two others, only for what moves, and can be changed again', () => {
+    let c = setEaseAt(two(), 0, 'in')
+    c = inBetween(c, 4, 0.8)
+    expect(x(c, 4)).toBeCloseTo(0.8)
+    expect(c.tracks[still]!.map((k) => k.f)).toEqual([0, 10])
+    expect(easeAt(c, 4)).toBe('in')
+    c = inBetween(c, 4, -0.1)
+    expect(x(c, 4)).toBeCloseTo(-0.1)
+    expect(c.tracks[arm]!.map((k) => k.f)).toEqual([0, 4, 10])
+    expect(posesAround(c, 4)).toEqual([0, 10])
+  })
+  it('does nothing outside the key poses', () => {
+    const c = two()
+    expect(inBetween(c, 15, 0.5)).toBe(c)
+  })
+})
 /** Squat and sway: hips drop, slide and twist. */
 const moving = (): Clip => {
   let c = emptyClip('squat', 30, 60)

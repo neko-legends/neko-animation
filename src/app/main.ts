@@ -194,6 +194,7 @@ function helpDialog(): void {
     h('header', {}, h('h1', {}, 'How it works'), h('button', { type: 'button', 'aria-label': 'Close', onclick: () => d.close() }, icon('close'))),
     h('ol', {},
       h('li', {}, 'Go to a frame on the timeline and pose the character. Each change is saved there as a key.'),
+      h('li', {}, 'You only make the poses that matter: the app fills in the frames between. ', h('b', {}, 'Tween'), ' chooses how: “Start slow, end fast” for a strike, “Start fast, end slow” for a landing. Its slider adds a pose between two others.'),
       h('li', {}, 'Drag a square handle to move a hand or foot. With ', h('b', {}, 'IK'), ' on, the whole arm or leg follows. Drag a knee or elbow to swing it.'),
       h('li', {}, h('b', {}, 'Pin'), ' a foot and it stays exactly there while you move the body. Go to a later frame and press Pin again to let go. Drag the ends of the bar in the timeline to change when.'),
       h('li', {}, h('b', {}, 'Import'), ' adds animations from other files to this character, even when they were made for a different skeleton. Under Props you can put a sword or your own model in a hand.'),

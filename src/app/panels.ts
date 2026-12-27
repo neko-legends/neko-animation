@@ -3,6 +3,7 @@ import { setFps, setLength } from '../core/clip'
 import { HAND_SHAPES } from '../core/hands'
 import type { Prop } from '../core/props'
 import type { Limb } from '../core/rig'
+import { easeAt, posesAround } from '../core/tween'
 import { trackId, type Ease } from '../core/types'
 import { actionSection } from './action'
 import { h, icon, toast } from './dom'
@@ -314,10 +315,20 @@ export function transport(ed: Editor, root: HTMLElement, fit: () => void): void 
   const length = numberField('Frames', 1, (v) => ed.setClip(setLength(ed.clip, v), 'Change length'))
   const fps = numberField('FPS', 1, (v) => ed.setClip(setFps(ed.clip, v), 'Change frame rate'))
   const time = h('span', { class: 'time' })
-  const ease = h('select', { title: 'How the selected keys travel to the next key', 'aria-label': 'Easing of selected keys', onchange: () => ed.easeSelectedKeys(ease.value as Ease) },
-    ...([['auto', 'Auto curve'], ['smooth', 'Ease in and out'], ['linear', 'Even speed'], ['hold', 'Hold, then jump']] as const).map(([v, t]) => h('option', { value: v }, t)))
+  const ease = h('select', { class: 'ease', 'aria-label': 'Easing', onchange: () => {
+    const e = ease.value as Ease
+    if (ed.selectedKeys.size) ed.easeSelectedKeys(e)
+    else ed.easeHere(e)
+  } },
+    ...([['auto', 'Auto curve'], ['smooth', 'Ease in and out'], ['in', 'Start slow, end fast'], ['out', 'Start fast, end slow'], ['linear', 'Even speed'], ['hold', 'Hold, then jump']] as const).map(([v, t]) => h('option', { value: v }, t)), h('option', { value: '', hidden: true }, 'Mixed'))
+  const between = h('input', { type: 'range', min: '-20', max: '120', value: '50', 'aria-label': 'In-between' })
+  between.addEventListener('pointerdown', () => ed.beginDrag('In-between'))
+  between.addEventListener('input', () => ed.inBetween(Number(between.value) / 100))
+  between.addEventListener('change', () => ed.endDrag())
+  const tween = h('div', { class: 'group tween' }, h('span', { class: 'dim' }, 'Tween'), ease, between)
+  let stood = -1
   const keysInfo = h('span', { class: 'dim' })
-  const selection = h('div', { class: 'group' }, keysInfo, ease, button('Delete', 'Delete the selected keys (Del)', () => ed.deleteSelectedKeys()))
+  const selection = h('div', { class: 'group' }, keysInfo, button('Delete', 'Delete the selected keys (Del)', () => ed.deleteSelectedKeys()))
   const tools = h('select', { class: 'menu', 'aria-label': 'Animation tools', onchange: () => {
     const v = tools.value
     tools.value = ''
@@ -333,6 +344,7 @@ export function transport(ed: Editor, root: HTMLElement, fit: () => void): void 
     h('div', { class: 'group' }, ib('first', 'First frame (Home)', () => ed.setFrame(0)), ib('prev', 'Previous key (,)', () => ed.jumpKey(-1)), play, ib('next', 'Next key (.)', () => ed.jumpKey(1)), ib('last', 'Last frame (End)', () => ed.setFrame(ed.clip.length)), loop),
     time,
     h('div', { class: 'group' }, auto, keyIt, reach, fade.el),
+    tween,
     selection,
     h('div', { class: 'space' }),
     h('div', { class: 'group' }, tools, length.el, fps.el),
@@ -350,7 +362,18 @@ export function transport(ed: Editor, root: HTMLElement, fit: () => void): void 
     fps.set(ed.clip.fps)
     time.textContent = `${(ed.frame / ed.clip.fps).toFixed(2)} s`
     selection.hidden = ed.selectedKeys.size === 0
-    if (selection.hidden) return
+    if (ed.playing) return
+    const around = posesAround(ed.clip, ed.wholeFrame)
+    between.disabled = !around
+    between.title = around ? `In-between: adds a pose here, from the one on frame ${around[0]} to the one on frame ${around[1]}. Past the ends it winds up or overshoots.` : 'In-between: go to a frame between two key poses first'
+    if (stood !== ed.frame && !ed.dragging) between.value = '50'
+    stood = ed.frame
+    ease.disabled = selection.hidden && !posesAround(ed.clip, ed.wholeFrame + 0.5)
+    ease.title = selection.hidden ? 'How the motion here travels from one key pose to the next' : 'How the selected keys travel to the next key'
+    if (selection.hidden) {
+      ease.value = ease.disabled ? 'auto' : (easeAt(ed.clip, ed.wholeFrame) ?? '')
+      return
+    }
     keysInfo.textContent = `${ed.selectedKeys.size} ${ed.selectedKeys.size === 1 ? 'key' : 'keys'}`
     const first = [...ed.selectedKeys][0]!
     const at = first.lastIndexOf('@')

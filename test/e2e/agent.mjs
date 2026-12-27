@@ -130,6 +130,17 @@ await check('builds a fight move: flip, speed, pause, borrowed arm, join, and a 
   const after = await a.use('status')
   assert.deepEqual([after.animation.length, after.animation.keys], [before.animation.length, before.animation.keys])
 })
+await check('fills in the frames between two key poses the way it is told', async () => {
+  const x = async (frame) => { await a.use('frame', { frame }); return (await a.use('status')).limbs.find((l) => l.id === 'right-hand').at[1] }
+  await a.use('animation', { action: 'new', name: 'Tween', length: 20 })
+  await a.use('batch', { steps: [{ do: 'turn', frame: 0, bones: { spine: { pitch: 0 } } }, { do: 'turn', frame: 20, bones: { spine: { pitch: 60 } } }, { do: 'tween', frame: 5, ease: 'in' }] })
+  const [from, to] = [await x(0), await x(20)]
+  assert.ok(Math.abs((await x(8)) - from) < Math.abs(to - from) * 0.25)
+  const r = await a.use('tween', { frame: 8, between: 1 })
+  assert.deepEqual(r.keyFrames, [0, 8, 20], r.error)
+  assert.ok(Math.abs((await x(8)) - to) < 1e-3)
+  assert.match((await a.use('tween', { frame: 20, between: 0.5 })).error, /between two key poses/)
+})
 await a.close()
 
 const win = start([`--user-data-dir=${path.join(tmp, 'profile')}`], 'ignore')

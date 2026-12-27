@@ -1,6 +1,7 @@
 import { keyName, parseKeyName, pinEnd } from '../core/clip'
+import { easeTime, sameValue } from '../core/curve'
 import { readName } from '../core/names'
-import { parseTrackId, type Clip, type Pin } from '../core/types'
+import { parseTrackId, type Clip, type Ease, type Pin } from '../core/types'
 import { css, fitCanvas, h } from './dom'
 import type { Editor } from './editor'
 
@@ -311,6 +312,36 @@ export class Timeline {
     this.stale = true
   }
 
+  /** A bar with the shape of the easing between two keys, where something moves. */
+  private drawTweens(ctx: CanvasRenderingContext2D, row: Row, mid: number, from: number, to: number, color: string): void {
+    const spans = new Map<number, { end: number; e: Ease }>()
+    for (const id of row.tracks) {
+      const track = this.ed.clip.tracks[id] ?? []
+      for (let k = 0; k + 1 < track.length; k++) {
+        const [a, b] = [track[k]!, track[k + 1]!]
+        if (b.f < from || a.f > to || (b.f - a.f) * this.pxPerFrame < 16 || sameValue(a.v, b.v, id.endsWith('|q'))) continue
+        const now = spans.get(a.f)
+        if (!now || b.f < now.end) spans.set(a.f, { end: b.f, e: a.e })
+      }
+    }
+    ctx.fillStyle = ctx.strokeStyle = color
+    ctx.lineWidth = 1.3
+    let done = -1
+    for (const [f, { end, e }] of [...spans].sort((a, b) => a[0] - b[0])) {
+      if (f < done) continue
+      done = end
+      const [a, b] = [this.x(f), this.x(end)]
+      ctx.globalAlpha = 0.17
+      ctx.fillRect(a, mid - 6, b - a, 12)
+      ctx.globalAlpha = 0.75
+      ctx.beginPath()
+      const [x0, wide] = [a + 7, b - a - 14]
+      for (let n = 0; n <= 16; n++) ctx.lineTo(x0 + (wide * n) / 16, mid + 4 - 8 * easeTime(e, n / 16))
+      if (wide > 6) ctx.stroke()
+    }
+    ctx.globalAlpha = 1
+  }
+
   draw(): void {
     if (!this.stale) return
     this.stale = false
@@ -385,6 +416,7 @@ export class Timeline {
         }
         return
       }
+      this.drawTweens(ctx, row, mid, from, to, c.accent)
       const seen = new Map<number, { on: boolean; hold: boolean }>()
       for (const id of row.tracks) for (const k of clip.tracks[id] ?? []) {
         if (k.f < from - 1 || k.f > to + 1) continue
