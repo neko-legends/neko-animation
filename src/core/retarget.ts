@@ -101,19 +101,12 @@ function facing(rig: Rig, rest: Rest): Quaternion | undefined {
 
 // ---------- the clip ----------
 
-/** Frames per second the file was saved with. */
-export function clipRate(source: AnimationClip): number {
-  const steps = source.tracks.flatMap((t) => (t.times.length > 2 ? [(t.times.at(-1)! - t.times[0]!) / (t.times.length - 1)] : [])).sort((a, b) => a - b)
-  const rate = steps.length ? 1 / steps[steps.length >> 1]! : 30
-  return [24, 25, 30, 50, 60, 120].find((r) => Math.abs(rate - r) < r * 0.03) ?? 30
-}
-
 /**
  * Plays an animation made for one skeleton on another. The two may differ in bone names, bone axes,
  * number of spine bones, size, proportions, and in whether they were built with arms out or down.
  */
 export function retarget(from: Rig, source: AnimationClip, to: Rig, options: RetargetOptions = {}): Retargeted {
-  const given = importClip(from, source, clipRate(source))
+  const given = importClip(from, source)
   const [a, b] = [options.fromRest ?? loaded(from), options.toRest ?? loaded(to)]
   const [axesA, axesB] = [facing(from, a), facing(to, b)]
   const out: Record<string, { f: number; v: number[]; e: 'linear' }[]> = {}

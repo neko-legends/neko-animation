@@ -366,6 +366,11 @@ describe('files', () => {
     applyPose(rig, back, 25)
     expect(worldPos(rig.nodes[node('Hips')]!.object).y).toBeCloseTo(0.62, 3)
   })
+  it('keeps the frame rate of an animation that comes with a model', () => {
+    const c = { ...moving(), fps: 60 }
+    const back = importClip(rig, bakeForThree(rig, c, rig.limbs))
+    expect([back.fps, back.length]).toEqual([60, c.length])
+  })
   it('saves and opens a project with its model', () => {
     const c = pinHere(moving(), 'left-foot', 5, 30)
     const state = { clips: [c], active: c.id, ik: ['left-foot'], customTips: ['Tail3'], props: [] }

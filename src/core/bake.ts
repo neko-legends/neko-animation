@@ -72,8 +72,15 @@ export function bakeForThree(rig: Rig, clip: Clip, limbs: readonly Limb[]): Anim
   return new AnimationClip(clip.name, clip.length / clip.fps, tracks)
 }
 
-/** Turns an animation that came with the model into an editable clip. */
-export function importClip(rig: Rig, source: AnimationClip, fps = 30): Clip {
+/** Frames per second the file was saved with. */
+export function clipRate(source: AnimationClip): number {
+  const steps = source.tracks.flatMap((t) => (t.times.length > 2 ? [(t.times.at(-1)! - t.times[0]!) / (t.times.length - 1)] : [])).sort((a, b) => a - b)
+  const rate = steps.length ? 1 / steps[steps.length >> 1]! : 30
+  return [24, 25, 30, 50, 60, 120].find((r) => Math.abs(rate - r) < r * 0.03) ?? 30
+}
+
+/** Turns an animation from a file into an editable clip, at the rate it was made: fast moves lose their shape at 30. */
+export function importClip(rig: Rig, source: AnimationClip, fps = clipRate(source)): Clip {
   const length = Math.max(1, Math.round(source.duration * fps))
   const tracks: Record<string, Track> = {}
   const objects = new Map<string, number>()
