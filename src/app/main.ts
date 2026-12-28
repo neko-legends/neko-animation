@@ -58,6 +58,18 @@ async function openFile(file: File): Promise<void> {
     document.body.classList.remove('busy')
   }
 }
+async function openNinja(): Promise<void> {
+  if (!mayReplace()) return
+  document.body.classList.add('busy')
+  try {
+    await ed.useNinja(view.renderer)
+    toast(`The ninja and ${ed.clips.length} animations. Choose one at the top, then press Space.`)
+  } catch (e) {
+    say(e)
+  } finally {
+    document.body.classList.remove('busy')
+  }
+}
 /** Adds the animations in these files to the character on screen. */
 async function importFiles(files: readonly File[]): Promise<void> {
   document.body.classList.add('busy')
@@ -153,7 +165,7 @@ function topBar(): void {
   if (last && [...format.options].some((o) => o.value === last)) format.value = last
   $('top').append(
     h('strong', { class: 'brand' }, 'Neko Animation'), pick, more,
-    h('div', { class: 'group' }, b('Open', 'Open a model or a project (Ctrl+O). You can also drop a file anywhere.', () => pick.click()), b('Import', 'Add animations from FBX, GLB or VRM files to this character (Ctrl+I). The files can be made for a different skeleton.', () => more.click()), b('Mannequin', 'Start with the built-in character', () => { if (mayReplace()) ed.useMannequin() }), b('Save', 'Save the animation and model as one project file (Ctrl+S)', saveProject)),
+    h('div', { class: 'group' }, b('Open', 'Open a model or a project (Ctrl+O). You can also drop a file anywhere.', () => pick.click()), b('Import', 'Add animations from FBX, GLB or VRM files to this character (Ctrl+I). The files can be made for a different skeleton.', () => more.click()), b('Mannequin', 'Start with the built-in mannequin', () => { if (mayReplace()) ed.useMannequin() }), b('Ninja', 'Start with the ninja, her sword and a few animations. Free to use (MIT)', () => void openNinja()), b('Save', 'Save the animation and model as one project file (Ctrl+S)', saveProject)),
     h('div', { class: 'group' }, undo, redo),
     h('div', { class: 'group' }, clips, name, b('New', 'New empty animation', () => ed.newClip(false)), b('Duplicate', 'Copy this animation', () => ed.newClip(true)), b('Delete', 'Delete this animation', () => ed.deleteClip())),
     h('div', { class: 'space' }),

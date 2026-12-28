@@ -165,6 +165,17 @@ await check('fills in the frames between two key poses the way it is told', asyn
   assert.ok(Math.abs((await x(8)) - to) < 1e-3)
   assert.match((await a.use('tween', { frame: 20, between: 0.5 })).error, /between two key poses/)
 })
+await check('opens the free ninja, and her moves pass the check', async () => {
+  const s = await a.use('open', { character: 'ninja', discard: true })
+  assert.equal(s.limbs?.length, 4, s.error)
+  for (const name of ['Idle', 'Backflip', 'Count to five', 'Greeting']) {
+    await a.use('animation', { action: 'open', name })
+    const r = await a.use('check')
+    assert.equal(r.ok, true, `${name}: ${JSON.stringify(r)}`)
+  }
+  assert.match((await a.use('open', { path: '/x.glb', character: 'ninja' })).error ?? '', /no file|either/i)
+  await a.use('open', { discard: true })
+})
 await a.close()
 
 const win = start([`--user-data-dir=${path.join(tmp, 'profile')}`], 'ignore')

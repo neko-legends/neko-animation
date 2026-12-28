@@ -196,12 +196,14 @@ export const COMMANDS: Record<string, Command> = {
     },
   },
   open: {
-    about: 'Opens a model (GLB, GLTF, VRM, FBX) or a .nekoanim project. With no path, opens the built-in mannequin.', file: 'in', quiet: true,
-    args: { path: PATH, discard: yes('Throw away unsaved changes in the open animation.') },
+    about: 'Opens a model (GLB, GLTF, VRM, FBX) or a .nekoanim project. With no path, opens a character that comes with the app.', file: 'in', quiet: true,
+    args: { path: PATH, character: one(['mannequin', 'ninja'], 'Without path. mannequin (default) is plain. ninja has a sword, fingers, a face and a few animations.'), discard: yes('Throw away unsaved changes in the open animation.') },
     run: async (app, a) => {
       mayReplace(app.ed, a.discard)
       const [f] = (a.files ?? []) as InFile[]
+      if (f && a.character) throw new Error('Give either "path" or "character".')
       if (f) await app.open(f.name, f.data)
+      else if (a.character === 'ninja') await app.ed.useNinja(app.view.renderer)
       else app.ed.useMannequin()
       return status(app)
     },

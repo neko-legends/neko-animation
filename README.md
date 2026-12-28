@@ -6,7 +6,8 @@ Animate any rigged 3D model in your browser or as a desktop app: a timeline, IK 
 
 ## What it does
 
-- **Opens your character:** GLB, GLTF (single file), VRM and FBX. Drop the file on the window. There is also a built-in mannequin to start with.
+- **Opens your character:** GLB, GLTF (single file), VRM and FBX. Drop the file on the window. There is also a plain mannequin to start with.
+- **Comes with a free ninja.** Press **Ninja** and you have a finished character with fingers, a face, a sword and seven animations to play, change or learn from: Idle, Walk, Run, Slash, Backflip, Count to five and Greeting. She is yours to use too, see [Free ninja and sword](#free-ninja-and-sword).
 - **Finds the arms and legs by itself** from the bone names used by Mixamo, Blender/Rigify, Unreal, VRoid, 3ds Max Biped and VRM.
 - **IK you can switch on or off for each hand and foot.** Drag the hand and the arm follows. Drag the knee or elbow to swing it. Any other bone can become an IK limb too, for tails, wings and animal legs.
 - **A pin for each hand and foot.** Pin a foot on one frame, move the body, and the foot does not slide. Pins are bars on the timeline: drag the ends to change when they hold. They can hold the angle too, and ease in or out.
@@ -100,6 +101,20 @@ Press **Help** in the app for the full list.
 - “FBX, animation only” has no props in it, so a sword that changes hands needs GLB or the full FBX.
 - Raise the frame rate to 60 before adding a fast spin or flip.
 
+## Free ninja and sword
+
+You may use them in anything, also in games you sell. Keep the copyright and licence text from [LICENSE](LICENSE) with your copy. You do not have to show our name on screen, but we are happy when you do.
+
+| File | What it is |
+| --- | --- |
+| [`public/characters/ninja.glb`](public/characters/ninja.glb) | The character in a T-pose: 46,278 triangles, 77 bones with Mixamo-style names, fingers, 11 face shapes, 2K texture |
+| [`public/characters/sword.glb`](public/characters/sword.glb) | The sword, in metres, held at its zero point with the blade up |
+| [`public/characters/ninja.json`](public/characters/ninja.json) | Her seven animations as editable keys and pins |
+
+For a file with the animations inside, press **Ninja** and then **Export**: GLB or FBX. Walk and Run stay on the spot, so your game moves her.
+
+All animations are made with the app's own commands in `scripts/ninja-moves.mjs`, which is also a good example of how to build a move from a few poses.
+
 ## Development
 
 ```sh
@@ -118,4 +133,4 @@ npm run dist      # release/Neko-Animation_<version>_amd64.AppImage
 
 ## Licence
 
-MIT. The mannequin is made in code and is covered by the same licence.
+MIT, and that covers everything in this repository: the app, the mannequin, the ninja, her animations and the sword.

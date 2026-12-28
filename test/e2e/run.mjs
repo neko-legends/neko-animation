@@ -380,6 +380,27 @@ async function files() {
   await close()
 }
 
+async function ninja() {
+  const { page, errors, close } = await launch()
+  await check('the free ninja opens with her sword and moves, and exports as GLB and FBX', async () => {
+    await page.getByRole('button', { name: 'Ninja', exact: true }).click()
+    await page.waitForFunction(() => window.nekoAnimation.ed.model.file.name === 'Ninja.glb')
+    const n = await page.evaluate(async () => {
+      const { ed, view } = window.nekoAnimation
+      const out = { clips: ed.clips.map((c) => c.name), limbs: ed.limbs.length, props: ed.props.map((p) => p.name), dirty: ed.dirty }
+      for (const kind of ['glb', 'fbx']) { const r = await ed.exportModel(true, kind); out[kind] = [r.data.byteLength, r.skippedPictures] }
+      await ed.openModel('again.glb', (await ed.exportModel(true)).data, view.renderer)
+      return { ...out, again: ed.clips.map((c) => [c.name, c.length]) }
+    })
+    assert.deepEqual(n.clips, ['Idle', 'Walk', 'Run', 'Slash', 'Backflip', 'Count to five', 'Greeting'])
+    assert.deepEqual([n.limbs, n.props, n.dirty, n.glb[1], n.fbx[1]], [4, ['Sword'], false, 0, 0])
+    assert.ok(n.glb[0] > 4e6 && n.fbx[0] > 4e6, JSON.stringify(n))
+    assert.deepEqual(n.again.map(([name]) => name), n.clips)
+  })
+  assert.deepEqual(errors, [])
+  await close()
+}
+
 async function noGraphics() {
   const { page, close } = await launch({ webgl: false })
   await check('without 3D graphics it says so instead of staying blank', async () => {
@@ -388,7 +409,7 @@ async function noGraphics() {
   await close()
 }
 
-const results = await Promise.allSettled([editing(), files(), noGraphics()])
+const results = await Promise.allSettled([editing(), files(), ninja(), noGraphics()])
 fs.rmSync(tmp, { recursive: true, force: true })
 const failed = results.filter((r) => r.status === 'rejected')
 for (const f of failed) console.error('FAILED', f.reason)

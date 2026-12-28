@@ -10,7 +10,7 @@ import { mirrorPose } from '../core/mirror'
 import * as M from '../core/moves'
 import { bodyMarks, solvePose, type PointName, type Skeleton, type SolveOptions, type Solved } from '../core/openpose'
 import { anchorPin, applyPose, keyLimb, reach, readChannel, restValue, swivel } from '../core/pose'
-import { packProject, PICTURE, unpackProject, type ModelFile, type ProjectState, type PropFiles } from '../core/project'
+import { checkState, packProject, PICTURE, unpackProject, type ModelFile, type ProjectState, type PropFiles } from '../core/project'
 import { BUILT_IN, makeSword, placeProp, seat, showProp, standUp, stayOn, type Movers, type Prop } from '../core/props'
 import { inBetween, posesAround, setEaseAt } from '../core/tween'
 import { borrowRest, findRest, retarget } from '../core/retarget'
@@ -857,6 +857,15 @@ export class Editor {
   }
   openLoaded(model: LoadedModel): void { this.useModel(model) }
   useMannequin(): void { this.useModel(mannequinModel()) }
+  /** The ninja that comes with the app, with her sword and a few animations to start from. */
+  async useNinja(renderer: WebGLRenderer): Promise<void> {
+    const [data, moves] = await Promise.all(['glb', 'json'].map(async (type) => {
+      const r = await fetch(`characters/ninja.${type}`)
+      if (!r.ok) throw new Error('The ninja could not be loaded. Check the connection and try again.')
+      return r.arrayBuffer()
+    })) as [ArrayBuffer, ArrayBuffer]
+    await this.restore({ name: 'Ninja.glb', data }, checkState(JSON.parse(new TextDecoder().decode(moves)) as Record<string, unknown>), new Map(), renderer)
+  }
   private useModel(model: LoadedModel, state?: ProjectState, files: PropFiles = new Map()): void {
     this.playing = false
     this.held.clear()
