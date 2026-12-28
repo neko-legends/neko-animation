@@ -69,7 +69,7 @@ const moves = {
     ...[54, 60].map((frame) => ({ do: 'face', frame, shapes: { blink: 0 } })), { do: 'face', frame: 57, shapes: { blink: 1 } },
   ], pins: [['left-foot', 0], ['right-foot', 0]] },
   Walk: { length: 32, loop: true, steps: () => gait({ length: 32, step: 0.3, height: 0.925, bob: 0.018, lift: 0.1, lean: 3, sway: 0.022, arm: 0.17, hand: 0.93 }) },
-  Run: { length: 20, loop: true, steps: () => gait({ length: 20, step: 0.42, height: 0.89, bob: -0.045, lift: 0.36, lean: 17, sway: 0.012, arm: 0.22, hand: 1.08, run: true }) },
+  Run: { length: 18, loop: true, steps: () => run(18) },
   Slash: { length: 50, loop: false, steps: () => {
     const wind = { hips: [-0.02, 0.86, -0.1], turn: { yaw: -34 }, waist: { yaw: -10, pitch: -2 }, chest: { yaw: -14, pitch: -4 }, head: { yaw: 32 },
       leftFoot: { at: [0.13, SOLE, 0.2], yaw: 6 }, rightFoot: { at: [-0.15, SOLE, -0.2], yaw: -32, bend: [-0.45, 0, 1] },
@@ -113,32 +113,79 @@ const moves = {
   }, pins: [['left-foot', 0], ['right-foot', 0]] },
 }
 
-/** Walking or running on the spot: the floor moves under her, so a foot that stands goes evenly back. */
-function gait({ length, step, height, bob, lift, lean, sway, arm, hand, run }) {
+/** Walking on the spot: the floor moves under her, so a foot that stands goes evenly back. */
+function gait({ length, step, height, bob, lift, lean, sway, arm, hand }) {
   const out = []
-  const stands = run ? 0.36 : 0.6 // part of the round that one foot is on the ground
+  const stands = 0.6 // part of the round that one foot is on the ground
   const foot = (u, side) => {
     const w = ((u % 1) + 1) % 1
-    const x = side * (run ? 0.055 : 0.08)
+    const x = side * 0.08
     if (w < stands) {
       const k = w / stands
       const roll = Math.max(0, (k - 0.6) / 0.4)
-      const pitch = k < 0.18 ? (run ? -6 : -18) * (1 - k / 0.18) : 42 * roll ** 1.5
+      const pitch = k < 0.18 ? -18 * (1 - k / 0.18) : 42 * roll ** 1.5
       return { at: [x, ankle(pitch), step - 2 * step * k], pitch }
     }
     const k = (w - stands) / (1 - stands)
     const soft = k * k * (3 - 2 * k)
-    const pitch = (run ? 62 : 42) * (1 - k) - (run ? 6 : 18) * k
-    return { at: [x, ankle(pitch) + lift * Math.sin(Math.PI * k) * (run ? 1 - 0.55 * k : 0.8), -step + 2 * step * soft + (run ? 0.12 * Math.sin(Math.PI * k) : 0)], pitch }
+    const pitch = 42 * (1 - k) - 18 * k
+    return { at: [x, ankle(pitch) + lift * Math.sin(Math.PI * k) * 0.8, -step + 2 * step * soft], pitch }
   }
-  for (let f = 0; f < length; f += run ? 1 : 2) {
+  for (let f = 0; f < length; f += 2) {
     const u = f / length
     const swing = Math.cos(2 * Math.PI * u) // 1 when the left foot lands in front
     const out1 = { hips: [sway * Math.sin(2 * Math.PI * (u + 0.02)), height - bob * Math.cos(4 * Math.PI * (u - 0.03)), 0], turn: { yaw: -7 * swing, pitch: lean * 0.4 }, waist: { pitch: lean * 0.3, yaw: 5 * swing }, chest: { pitch: lean * 0.3, yaw: 8 * swing }, head: { pitch: -lean * 0.7, yaw: -5 * swing },
       leftFoot: foot(u, 1), rightFoot: foot(u + 0.5, -1),
-      leftHand: { at: [run ? 0.23 : 0.27, hand + (run ? 0.07 : 0.03) * -swing, 0.06 - arm * swing + (run ? 0.1 : 0)], shape: run ? 'Fist' : 'Relaxed', bend: [0.35, -0.3, -1] },
-      rightHand: { at: [-0.3, hand - 0.02 + (run ? 0.03 : 0.02) * swing, 0.02 + arm * 0.6 * swing + (run ? -0.08 : 0)], blade: run ? [-0.18, -0.12, -1] : [-0.05, -0.45, 1], edge: run ? [0, -1, 0.1] : [0, -1, -0.45], bend: [-0.45, -0.2, -1] } }
+      leftHand: { at: [0.27, hand - 0.03 * swing, 0.06 - arm * swing], shape: 'Relaxed', bend: [0.35, -0.3, -1] },
+      rightHand: { at: [-0.3, hand - 0.02 + 0.02 * swing, 0.02 + arm * 0.6 * swing], blade: [-0.05, -0.45, 1], edge: [0, -1, -0.45], bend: [-0.45, -0.2, -1] } }
     out.push(...pose(f, out1))
+  }
+  return [...out, { do: 'pose', action: 'copy', frame: 0, to: [length] }]
+}
+
+/** Running on the spot. One round of a foot, from landing to landing: [part of the round, height, forward, tilt]. */
+function run(length) {
+  const OFF = 0.32 // the foot leaves the ground here; both feet are in the air until the other lands at 0.5
+  const [LAND, PUSH] = [0.21, -0.4]
+  const path = [
+    [0, SOLE, LAND, 0], [OFF, ankle(48), PUSH, 48],
+    [0.43, 0.41, -0.54, 84], // the heel snaps up behind
+    [0.56, 0.52, -0.26, 72], // and passes under the seat
+    [0.7, 0.47, 0.15, 30], // the knee drives up
+    [0.84, 0.33, 0.38, 2], // the shin swings out
+    [0.94, 0.17, 0.33, -4], // and the foot comes back to meet the ground
+    [1, SOLE, LAND, 0],
+  ]
+  const slope = (i, c) => {
+    if (i <= 1 || i === path.length - 1) return c === 2 ? (PUSH - LAND) / OFF : i === 1 ? [0, 2.4, 0, 330][c] : 0
+    return (path[i + 1][c] - path[i - 1][c]) / (path[i + 1][0] - path[i - 1][0])
+  }
+  const foot = (u, side) => {
+    const w = ((u % 1) + 1) % 1
+    if (w < OFF) { // on the ground: evenly back, then up on the toes
+      const pitch = 48 * Math.max(0, (w / OFF - 0.45) / 0.55) ** 1.6
+      return { at: [side * 0.06, ankle(pitch), LAND + ((PUSH - LAND) * w) / OFF], pitch }
+    }
+    const i = path.findLastIndex((p) => p[0] <= w)
+    const [a, b] = [path[i], path[i + 1]]
+    const [d, t] = [b[0] - a[0], (w - a[0]) / (b[0] - a[0])]
+    const [y, z, pitch] = [1, 2, 3].map((c) => (2 * t ** 3 - 3 * t ** 2 + 1) * a[c] + (t ** 3 - 2 * t ** 2 + t) * d * slope(i, c) + (3 * t ** 2 - 2 * t ** 3) * b[c] + (t ** 3 - t ** 2) * d * slope(i + 1, c))
+    return { at: [side * 0.06, y, z], pitch }
+  }
+  /** Through three places: s is -1 behind, 0 beside the body, 1 in front. */
+  const swing = (s, back, middle, front) => middle.map((m, c) => m + (s * (front[c] - back[c])) / 2 + s * s * ((front[c] + back[c]) / 2 - m))
+  const out = []
+  for (let f = 0; f < length; f++) {
+    const u = f / length
+    const s = Math.cos(2 * Math.PI * (u + 0.1)) // 1: left leg in front, so left arm behind
+    out.push(...pose(f, {
+      // Lowest over the standing foot, highest between two steps.
+      hips: [0.012 * Math.sin(2 * Math.PI * (u + 0.07)), 0.868 - 0.034 * Math.cos(4 * Math.PI * (u - 0.14)), 0],
+      turn: { pitch: 9, yaw: -10 * s }, waist: { pitch: 5, yaw: 8 * s }, chest: { pitch: 5, yaw: 17 * s }, head: { pitch: -13, yaw: -13 * s },
+      leftFoot: foot(u, 1), rightFoot: foot(u + 0.5, -1),
+      leftHand: { at: swing(-s, [0.29, 1.04, -0.17], [0.27, 1.0, 0.17], [0.1, 1.3, 0.47]), shape: 'Fist', bend: [0.45, -0.5, -1] },
+      rightHand: { at: swing(s, [-0.32, 1.02, -0.17], [-0.31, 0.98, 0.1], [-0.2, 1.17, 0.36]), blade: [-0.32, 0.12 - 0.12 * s, -1], edge: [0, -1, -0.1], bend: [-0.6, -0.4, -1] },
+    }))
   }
   return [...out, { do: 'pose', action: 'copy', frame: 0, to: [length] }]
 }
@@ -157,7 +204,7 @@ try {
     const c = await use('check')
     console.log(name, c.ok ? 'ok' : JSON.stringify(c.findings))
     if (pictures && (!only.length || only.includes(name))) {
-      const N = 10
+      const N = process.env.SHOTS ? Number(process.env.SHOTS) : 10
       await use('picture', { frames: Array.from({ length: N }, (_, k) => Math.round((k * m.length) / (N - 1))), from: ['front', 'left', 'three-quarter'], size: 260, path: path.resolve(pictures, `${name.replace(/ /g, '-')}.png`), overwrite: true })
     }
   }
