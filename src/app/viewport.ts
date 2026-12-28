@@ -57,6 +57,7 @@ export class Viewport {
     this.renderer = new WebGLRenderer({ canvas: this.canvas, antialias: true, preserveDrawingBuffer: true })
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = PCFShadowMap
+    this.canvas.addEventListener('webglcontextrestored', () => this.redraw())
     box.append(this.canvas, this.overlay)
     this.scene.add(new HemisphereLight(0xffffff, 0x8f88a8, 1.5), new AmbientLight(0xffffff, 0.35), this.sun, this.sun.target, this.floor, this.proxy)
     this.sun.castShadow = true
@@ -209,6 +210,24 @@ export class Viewport {
 
   /** Frames side by side with one steady camera, one row for each side. The window itself does not change. */
   async sheet(frames: readonly number[], looks: readonly Look[], size: number, close?: number): Promise<Uint8Array> {
+    const out = await this.steady(() => this.drawSheet(frames, looks, size, close))
+    const blob = await new Promise<Blob | null>((done) => out.toBlob(done, 'image/png'))
+    if (!blob) throw new Error('The picture could not be made.')
+    return new Uint8Array(await blob.arrayBuffer())
+  }
+
+  /** The graphics driver may drop out for a moment, often right after the start. What was drawn then is blank, so draw it again. */
+  async steady<T>(draw: () => T): Promise<T> {
+    const gl = this.renderer.getContext()
+    for (let k = 0; k < 4; k++) {
+      for (let wait = 0; gl.isContextLost() && wait < 100; wait++) await new Promise((r) => setTimeout(r, 50))
+      const made = draw()
+      if (!gl.isContextLost()) return made
+    }
+    throw new Error('The graphics driver stopped answering, so there is no picture. Try again.')
+  }
+
+  private drawSheet(frames: readonly number[], looks: readonly Look[], size: number, close?: number): HTMLCanvasElement {
     const { ed } = this
     const { rig } = ed
     const pose = (f: number): void => ed.pose(f)
@@ -273,9 +292,7 @@ export class Viewport {
       this.keepUp(false)
       this.resize()
     }
-    const blob = await new Promise<Blob | null>((done) => out.toBlob(done, 'image/png'))
-    if (!blob) throw new Error('The picture could not be made.')
-    return new Uint8Array(await blob.arrayBuffer())
+    return out
   }
 
   /** The character through the eyes of a picture: the same side, size and place. Nothing in the window changes. */

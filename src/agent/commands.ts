@@ -454,7 +454,8 @@ export const COMMANDS: Record<string, Command> = {
       const tall = Math.max(256, Math.min(1536, a.size ?? 800))
       const k = tall / ht
       const size = { width: Math.round(w * k), height: tall }
-      const mine = view.through({ ...p.fit, x: p.fit.x - x, y: p.fit.y - y }, { width: w, height: ht }, size)
+      const seen = { ...p.fit, x: p.fit.x - x, y: p.fit.y - y }
+      const mine = await view.steady(() => view.through(seen, { width: w, height: ht }, size))
       const bones = skeletonOf(rig, (v) => { const [px, py] = project(v); return [(px - x) * k, (py - y) * k] })
       const [canvas, ctx] = newCanvas({ width: size.width * 3, height: tall }, '#888')
       const photo = (at: number): void => {

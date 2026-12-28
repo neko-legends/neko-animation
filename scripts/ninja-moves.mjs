@@ -183,8 +183,8 @@ function run(length) {
       // Bent far forward, eyes ahead. The shoulders stay quiet, only the hips work.
       turn: { pitch: 24, yaw: -9 * s }, waist: { pitch: 17, yaw: 6 * s }, chest: { pitch: 15 - 2 * bounce(0.04), yaw: 7 * s - 6 }, head: { pitch: -38, yaw: -4 * s + 6 },
       leftFoot: foot(u, 1), rightFoot: foot(u + 0.5, -1),
-      // One forearm guards the forehead.
-      leftHand: { at: [0.03 + 0.01 * s, 1.315 - 0.022 * bounce(0.05), 0.6], shape: 'Relaxed', point: [-1, 0.12, 0.05], palm: [0.1, -0.35, -1], bend: [1, -0.1, 0.35] },
+      // One forearm guards the chin, eyes free.
+      leftHand: { at: [0.03 + 0.01 * s, 1.145 - 0.022 * bounce(0.05), 0.6], shape: 'Relaxed', point: [-1, 0.12, 0.05], palm: [0.1, -0.35, -1], bend: [1, -0.1, 0.35] },
       // The sword arm hangs loose behind and follows a little late.
       rightHand: { at: [-0.42 - 0.02 * s, 0.975 - 0.035 * bounce(0.1), -0.2 + 0.03 * s], blade: [-0.6 - 0.05 * s, -0.16 + 0.07 * bounce(0.16), -0.7], edge: [-0.1, -0.6, -0.79], bend: [-0.45, 0.7, -0.3] },
     }))

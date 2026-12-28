@@ -364,6 +364,17 @@ async function files() {
     await page.waitForSelector('#toast.show.bad')
     assert.deepEqual(await facts(), start)
   })
+  await check('a picture is not blank when the graphics driver drops out for a moment', async () => {
+    const [good, after] = await page.evaluate(async () => {
+      const { view } = window.nekoAnimation
+      const good = (await view.sheet([0], ['front'], 200)).length
+      const x = view.canvas.getContext('webgl2').getExtension('WEBGL_lose_context')
+      x.loseContext()
+      setTimeout(() => x.restoreContext(), 300)
+      return [good, (await view.sheet([0], ['front'], 200)).length]
+    })
+    assert.ok(good > 3000 && after === good, `${good} bytes before, ${after} after`)
+  })
   await check('your work is still there after closing the page', async () => {
     await open(glb)
     await page.evaluate(() => { const { ed } = window.nekoAnimation; ed.setFrame(10); ed.togglePin(ed.limbs[0]) })
