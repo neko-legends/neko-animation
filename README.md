@@ -2,7 +2,17 @@
 
 Animate any rigged 3D model in your browser or as a desktop app: a timeline, IK for hands and feet, and pins that hold a hand or foot exactly where you put it.
 
-![Neko Animation with both feet pinned through a squat](assets/screenshot.png)
+![The free ninja in Neko Animation, both feet pinned in the middle of a sword slash](assets/screenshot.png)
+
+## See her in action
+
+The same ninja in our own Three.js scenes. Click a picture to watch on X.
+
+| [![Ninja on Roof](assets/video-roof.jpg)](https://x.com/softpoo/status/2136732801563009281) | [![Animation, timing and polish lessons](assets/video-dojo.jpg)](https://x.com/softpoo/status/2137116433578656116) |
+| --- | --- |
+| **[Ninja on Roof](https://x.com/softpoo/status/2136732801563009281)**: the showcase, then how it was made step by step | **[Animation, timing and polish lessons](https://x.com/softpoo/status/2137116433578656116)**: a fight cut to music |
+
+Her long hair, the scenes and the fight moves in these videos are not part of this repository. The ninja, her sword and seven animations are, see [Free ninja and sword](#free-ninja-and-sword).
 
 ## What it does
 
