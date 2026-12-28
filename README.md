@@ -1,4 +1,4 @@
-# Neko Animation
+# Neko Animator
 
 Animate any rigged 3D model in your browser or as a desktop app: a timeline, IK for hands and feet, and pins that hold a hand or foot exactly where you put it.
 
