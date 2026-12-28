@@ -1,6 +1,6 @@
 import { fromJson, fromPixels, POINTS, projector, skeletonOf, toJson, type BodyPoints, type Point, type PointName, type Skeleton } from '../core/openpose'
 import type { ClipPicture } from '../core/types'
-import { dotSize, drawSkeleton, newCanvas, skeletonPng } from './bones'
+import { drawSkeleton, newCanvas, skeletonPng } from './bones'
 import { download, fitCanvas, h, icon, toast } from './dom'
 import type { Editor } from './editor'
 
@@ -163,7 +163,8 @@ export function picturePanel(ed: Editor): HTMLElement {
     if (image) ctx.drawImage(image, 0, 0)
     ctx.globalAlpha = pointsOf(p) ? 0.85 : 0.5
     const points = pointsOf(p) ?? guessPoints(ed, p)
-    drawSkeleton(ctx, { body: points, hands: {} }, Math.max(dotSize(p) * 0.8, 4 / scale), 'body')
+    // Thin lines, so the body in the picture stays visible.
+    drawSkeleton(ctx, { body: points, hands: {} }, 3.5 / scale, 'body', 1.3 / scale)
     ctx.globalAlpha = 1
     const on = (drag?.name ?? over) && points[(drag?.name ?? over)!]
     if (on) {

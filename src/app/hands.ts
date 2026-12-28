@@ -167,7 +167,7 @@ export function handPanel(ed: Editor, look: (bone: number) => void): HTMLElement
     for (const u of updates) u()
   }
   panel.addEventListener('pointerleave', () => { if (!ed.dragging) hint.textContent = HINT })
-  ed.on((e) => { if (e === 'model') stale = true; if (!ed.playing || e === 'view' || e === 'play') run() })
+  ed.on((e) => { if (e === 'model') stale = true; run() })
   run()
   return panel
 }

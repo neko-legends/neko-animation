@@ -4,7 +4,7 @@ const rgb = (c: readonly number[], times = 1): string => `rgb(${c.map((v) => Mat
 export const colorOf = (point: number): string => rgb(COLORS[point]!)
 
 /** Draws the coloured skeleton the way image tools expect it: darker lines with bright dots on top. */
-export function drawSkeleton(ctx: CanvasRenderingContext2D, { body, hands }: Skeleton, unit: number, only?: 'body'): void {
+export function drawSkeleton(ctx: CanvasRenderingContext2D, { body, hands }: Skeleton, unit: number, only?: 'body', line = unit): void {
   // Fingers first, so the dots of the wrists stay whole and can be found again.
   if (!only) for (const points of [hands.left, hands.right]) if (points) drawHand(ctx, points, unit)
   const at = POINTS.map((n) => body[n])
@@ -14,7 +14,7 @@ export function drawSkeleton(ctx: CanvasRenderingContext2D, { body, hands }: Ske
     const long = Math.hypot(q[0] - p[0], q[1] - p[1])
     ctx.fillStyle = rgb(COLORS[k]!, 0.6)
     ctx.beginPath()
-    ctx.ellipse((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, long / 2, unit, Math.atan2(q[1] - p[1], q[0] - p[0]), 0, Math.PI * 2)
+    ctx.ellipse((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, long / 2, line, Math.atan2(q[1] - p[1], q[0] - p[0]), 0, Math.PI * 2)
     ctx.fill()
   })
   at.forEach((p, k) => { if (p) dot(ctx, p, unit, colorOf(k)) })

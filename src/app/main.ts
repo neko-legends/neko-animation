@@ -5,7 +5,7 @@ import { css, download, h, icon, toast } from './dom'
 import { Editor, type ExportFormat } from './editor'
 import { extension, loadModel, MODEL_TYPES } from './load'
 import { handPanel } from './hands'
-import { picturePanel } from './pictures'
+import { guessPoints, picturePanel } from './pictures'
 import { leftPanel, rightPanel, transport } from './panels'
 import { forget, keepModel, keepState, lastSession } from './store'
 import { Timeline } from './timeline'
@@ -350,7 +350,7 @@ const ask = async (name: string, args?: Record<string, unknown>) => {
   if (name === 'save') ed.markSaved()
   return reply
 }
-;(window as unknown as Record<string, unknown>).nekoAnimation = { ed, view, css, tools: tools(), call: ask }
+;(window as unknown as Record<string, unknown>).nekoAnimation = { ed, view, css, tools: tools(), call: ask, guessPoints }
 desktop?.onAgent(async (name, args) => {
   if (name === ' tools') return { result: tools() }
   if (name === ' hello') { toast('An AI assistant is connected. You can keep working, and Undo works on its changes too.'); return { result: true } }
