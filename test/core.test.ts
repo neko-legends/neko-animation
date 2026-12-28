@@ -8,8 +8,9 @@ import { addPin, copyKeys, deleteKeys, emptyClip, keyName, moveKeys, pasteKeys, 
 import { reduceTrack, sampleTrack, setKey } from '../src/core/curve'
 import { exportFbx } from '../src/core/fbx'
 import { attachGlb, injectAnimations, readGlb, writeGlb } from '../src/core/glb'
-import { HAND_SHAPES, handPose } from '../src/core/hands'
-import { solveTwoBone, turnInWorld, worldPos, worldRot } from '../src/core/ik'
+import { aimHand, HAND_SHAPES, handPose, readHand } from '../src/core/hands'
+import { bodyMarks, COLORS, fromJson, fromPixels, POINTS, projector, skeletonOf, solvePose, toJson, type Fit, type Point, type PointName } from '../src/core/openpose'
+import { setWorldRot, solveTwoBone, turnInWorld, worldPos, worldRot } from '../src/core/ik'
 import { makeMannequin } from '../src/core/mannequin'
 import { mergeRepeatedBones } from '../src/core/merge'
 import { mirrorPose } from '../src/core/mirror'
@@ -723,5 +724,112 @@ describe('props', () => {
     expect([...back.files.keys()]).toEqual(['axe.glb'])
     // A project from before there were props.
     expect(checkState({ clips: [c] }).props).toEqual([])
+  })
+})
+
+describe('fingers', () => {
+  it('reads back the shape a hand was given, on both sides', () => {
+    for (const side of ['left', 'right'] as const) {
+      const shape = { thumb: { bend: [0.2, 0.5, 0.3], spread: 0.4 }, index: { bend: [1, 0.4, 0.8], spread: -0.3 }, middle: { bend: [0, 0, 0], spread: 0.5 }, ring: { bend: [0.6, 1, 0], spread: 1 }, little: { bend: [-0.1, 0.2, 0.3], spread: -1 } }
+      for (const [i, q] of handPose(rig, side, shape)) rig.nodes[i]!.object.quaternion.copy(q)
+      const back = readHand(rig, side)
+      for (const [f, p] of Object.entries(shape)) {
+        const got = back[f as 'index']
+        p.bend.forEach((v, k) => expect(got.bend[k]).toBeCloseTo(v, 2))
+        expect(got.spread).toBeCloseTo(p.spread, 2)
+      }
+    }
+  })
+  it('spreads fingers apart and leaves the ones it was not told about alone', () => {
+    const tip = (f: string): Vector3 => worldPos(rig.nodes[rig.human.get(`left:${f}3` as 'left:index3')!]!.object)
+    const gap = (): number => tip('index').distanceTo(tip('little'))
+    const before = gap()
+    const pose = handPose(rig, 'left', HAND_SHAPES.Wide!)
+    for (const [i, q] of pose) rig.nodes[i]!.object.quaternion.copy(q)
+    rig.root.updateMatrixWorld(true)
+    expect(gap()).toBeGreaterThan(before * 1.15)
+    expect(handPose(rig, 'left', { index: 1 }).size).toBe(3)
+  })
+  it('turns a hand so its fingers point up and its palm faces inwards', () => {
+    const i = rig.human.get('left:hand')!
+    setWorldRot(rig.nodes[i]!.object, aimHand(rig, 'left', v(0, 1, 0), v(-1, 0, 0))!)
+    const at = (n: string): Vector3 => worldPos(rig.nodes[rig.human.get(n as 'left:hand')!]!.object)
+    expect(at('left:middle1').sub(at('left:hand')).normalize().y).toBeGreaterThan(0.97)
+    // Closing the fist brings the fingertips to the palm's side.
+    for (const [k, q] of handPose(rig, 'left', HAND_SHAPES.Fist!)) rig.nodes[k]!.object.quaternion.copy(q)
+    rig.root.updateMatrixWorld(true)
+    expect(at('left:middle3').x).toBeLessThan(at('left:middle1').x - 0.01)
+  })
+})
+
+describe('poses from the coloured skeleton', () => {
+  const front: Fit = { view: 0, scale: 700, x: 512, y: 1400 }
+  /** Two feet on the ground, arms bent, head turned: something no resting pose looks like. */
+  const strike = (): void => {
+    const turn = (n: string, axis: Vector3, a: number): void => turnInWorld(rig.nodes[rig.human.get(n as 'center:head')!]!.object, new Quaternion().setFromAxisAngle(axis, a))
+    turn('center:spine1', v(0, 0, 1), 0.15)
+    turn('center:head', v(0, 1, 0), 0.5)
+    reach(rig, limb('left-hand'), v(0.35, 1.45, 0.2))
+    reach(rig, limb('right-hand'), v(-0.45, 0.95, 0.1))
+    reach(rig, limb('left-foot'), v(0.32, 0.095, 0), worldRot(rig.nodes[limb('left-foot').end]!.object))
+  }
+  const seen = (fit: Fit): ReturnType<typeof skeletonOf> => skeletonOf(rig, projector(rig, fit))
+
+  it('gets the pose back from its points, and hands that touch still touch', () => {
+    strike()
+    const [s, marks] = [seen(front), bodyMarks(rig)]
+    resetPose(rig)
+    rig.root.updateMatrixWorld(true)
+    const r = solvePose(rig, s, { centre: 512 })
+    for (const n of POINTS) expect(r.off[n]! / r.fit.scale, n).toBeLessThan(0.035)
+    const now = bodyMarks(rig)
+    for (const n of ['left_wrist', 'right_wrist', 'left_ankle', 'right_ankle'] as const) expect(now[n]!.distanceTo(marks[n]!), n).toBeLessThan(0.09)
+    expect(now.nose!.x - now.neck!.x).toBeGreaterThan(0.03)
+    expect(r.fit.scale / 700).toBeCloseTo(1, 1)
+  })
+  it('knows a side view and a back view', () => {
+    for (const view of [90, 180]) {
+      strike()
+      const [s, hips] = [seen({ ...front, view }), worldRot(rig.nodes[rig.human.get('center:hips')!]!.object)]
+      resetPose(rig)
+      rig.root.updateMatrixWorld(true)
+      solvePose(rig, s, { view, facing: 0, centre: 512 })
+      expect(worldRot(rig.nodes[rig.human.get('center:hips')!]!.object).angleTo(hips)).toBeLessThan(0.2)
+    }
+    strike()
+    // The same picture without being told: from behind, left is on the left.
+    const r = solvePose(rig, seen({ ...front, view: 180 }), { centre: 512 })
+    expect(Math.abs(r.facing)).toBeCloseTo(180, 0)
+  })
+  it('jumps when the floor is known, and says what is missing', () => {
+    const body = Object.fromEntries(Object.entries(seen(front).body).map(([n, p]) => [n, [p[0], p[1] - 210] as Point]))
+    solvePose(rig, { body, hands: {} }, { scale: 700, floor: 1400, centre: 512 })
+    expect(end('left-foot').y).toBeCloseTo(0.095 + 0.3, 1)
+    expect(() => solvePose(rig, { body: { nose: [1, 1] }, hands: {} })).toThrow(/shoulders/)
+  })
+  it('goes through JSON, with 18 or 25 points, in pixels or parts', () => {
+    const [s, size] = [seen(front), { width: 1024, height: 1536 }]
+    const back = fromJson(toJson(s, size)).skeleton
+    for (const n of POINTS) expect(back.body[n]![1]).toBeCloseTo(s.body[n]![1], 1)
+    expect(back.hands.left).toHaveLength(21)
+    const raw = JSON.parse(toJson(s, size)) as { people: { pose_keypoints_2d: number[]; hand_left_keypoints_2d: number[]; hand_right_keypoints_2d: number[] }[] }
+    const p = raw.people[0]!
+    const parts = p.pose_keypoints_2d.map((x, k) => (k % 3 === 0 ? x / 1024 : k % 3 === 1 ? x / 1536 : x))
+    const long = [...parts.slice(0, 24), 0.5, 0.5, 1, ...parts.slice(24), ...Array.from({ length: 18 }, () => 0)]
+    const half = fromJson(JSON.stringify({ ...raw, people: [{ pose_keypoints_2d: long }] }), { width: 512, height: 768 }).skeleton
+    expect(half.body.left_ankle![1]).toBeCloseTo(s.body.left_ankle![1] / 2, 1)
+    expect(() => fromJson('{"people":[]}')).toThrow(/no person/)
+  })
+  it('finds the dots in a picture of a skeleton', () => {
+    const size = { width: 300, height: 400 }
+    const data = new Uint8ClampedArray(size.width * size.height * 4)
+    COLORS.forEach((c, k) => {
+      const [cx, cy] = [20 + (k % 6) * 45, 40 + Math.floor(k / 6) * 90]
+      for (let y = -5; y <= 5; y++) for (let x = -5; x <= 5; x++) if (x * x + y * y <= 25) data.set([...c, 255], ((cy + y) * size.width + cx + x) * 4)
+    })
+    const { body } = fromPixels(data, size)
+    expect(Object.keys(body)).toHaveLength(18)
+    expect(body['left_ear' as PointName]).toEqual([245.5, 220.5])
+    expect(() => fromPixels(new Uint8ClampedArray(400), { width: 10, height: 10 })).toThrow(/No coloured skeleton/)
   })
 })

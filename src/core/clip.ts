@@ -1,5 +1,5 @@
 import { setKey } from './curve'
-import { newId, parseTrackId, type Clip, type Ease, type Hold, type Pin, type Track } from './types'
+import { newId, parseTrackId, type Clip, type ClipPicture, type Ease, type Hold, type Pin, type Track } from './types'
 
 export function emptyClip(name: string, fps = 30, length = 60): Clip {
   return { id: newId('clip'), name, fps, length, loop: true, tracks: {}, pins: [] }
@@ -193,16 +193,32 @@ const inOrder = (holds: readonly Hold[]): Pick<Clip, 'holds'> => {
   return { holds: out }
 }
 
-/** Moves every change of hands to another frame, or drops it. When two land on one frame the later one counts. */
-export function mapHolds(clip: Clip, to: (f: number) => number | undefined): Pick<Clip, 'holds'> {
-  if (!clip.holds?.length) return {}
-  const next = new Map<string, Hold>()
-  for (const h of clip.holds) {
-    const f = to(h.f)
-    if (f !== undefined) next.set(`${h.prop}@${f}`, { ...h, f })
+/** Moves every change of hands, and every picture, to another frame, or drops it. When two land on one frame the later one counts. */
+export function mapHolds(clip: Clip, to: (f: number) => number | undefined): Pick<Clip, 'holds' | 'pictures'> {
+  const move = <T extends { readonly f: number }>(list: readonly T[], name: (x: T) => string): T[] => {
+    const next = new Map<string, T>()
+    for (const x of list) {
+      const f = to(x.f)
+      if (f !== undefined) next.set(`${name(x)}@${f}`, { ...x, f })
+    }
+    return [...next.values()]
   }
-  return inOrder([...next.values()])
+  return {
+    ...(clip.holds?.length ? inOrder(move(clip.holds, (h) => h.prop)) : {}),
+    ...(clip.pictures?.length ? { pictures: move(clip.pictures, () => '') } : {}),
+  }
 }
+
+/** The picture for a frame: the one on it, or else the last one before it. */
+export function pictureAt(clip: Clip, f: number): ClipPicture | undefined {
+  const all = clip.pictures ?? []
+  return all.findLast((p) => p.f <= f) ?? all[0]
+}
+/** One picture for each frame, in order. */
+export function setPicture(clip: Clip, picture: ClipPicture): Clip {
+  return { ...clip, pictures: [...(clip.pictures ?? []).filter((p) => p.id !== picture.id && p.f !== picture.f), picture].sort((a, b) => a.f - b.f) }
+}
+export const removePicture = (clip: Clip, id: string): Clip => ({ ...clip, pictures: (clip.pictures ?? []).filter((p) => p.id !== id) })
 
 /** Puts a prop somewhere else from `start` up to (not including) `end`; then it goes back to where it would have been. */
 export function setHold(clip: Clip, hold: Hold, end: number | null, usual: Omit<Hold, 'f' | 'prop'>): Clip {

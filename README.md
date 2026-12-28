@@ -13,6 +13,9 @@ Animate any rigged 3D model in your browser or as a desktop app: a timeline, IK 
 - **Key pose to key pose.** You make the poses that matter and the app fills in the frames between. Each stretch shows its easing on the timeline: start slow and end fast for a strike, start fast and end slow for a landing. The **Tween** slider adds a pose between two others, or winds up and overshoots past them.
 - **Timeline:** drag, box-select, copy, paste and delete keys; six kinds of easing; loop; several animations per model; frame rate and length.
 - **Posing tools:** auto-key, copy and paste pose, flip left and right, hand shapes, face shapes, ghosts of the previous and next key, and a motion trail.
+- **Hands:** a panel with both hands drawn on it. Pull a fingertip down to close that finger, sideways to spread it, or use a dot to bend one joint. There are ready-made shapes, sliders for all fingers, and a button to copy one hand to the other.
+- **Poses from pictures.** Put a picture on a frame and lay the coloured dots over the body in it: the character takes the pose. A before picture on the first frame and an after picture on the last give you the whole move, because the app fills in the frames between.
+- **The coloured OpenPose skeleton.** Show it on the character and drag its dots to pose. Save it as PNG or JSON for image tools that use it (ControlNet and others), or open one, with 18 or 25 body points and with hands, to take its pose.
 - **Imports animations from other files onto your character.** Press Import or drop FBX, GLB or VRM files on the window, many at once if you like. They can be made for a different skeleton: other bone names (Mixamo, 3ds Max Biped, Unreal, Rigify and more), other proportions, arms out or down when built. Standing feet stay standing, and hands that hold one handle stay together. Then edit them like your own.
 - **Props:** put the built-in sword, or your own GLB or FBX model, in a hand or on any bone, and close the fingers around it. It is exported with the character.
 - **Action tools for fights and stunts.** Hold Shift and drag along the ruler to choose frames, then use the Action panel:
@@ -45,6 +48,8 @@ Install it from [Neko Legends Control Center](https://github.com/neko-legends/ne
 
 An AI can use the whole app, not only a part of it: open and export files, pose, IK, pins, hands, faces, keys, tweens and easing, several animations, undo. It can also **look** at its work (`picture` gives one sheet of the frames and sides it asks for) and **measure** it (`check` finds feet that slide or sink, pins out of reach, jumps, and loops that do not meet). `import` and `prop` bring in ready-made motion and put things in hands. `spin`, `speed`, `cut`, `travel`, `face_way`, `borrow`, `join`, `keep_still` and `measure` build action moves; `turn`, `reach`, `move` and `hand` take `over`, `fade` and `hold` to correct recorded motion.
 
+It can also pose from pictures. `reference` puts a picture on a frame and shows it under a grid with pixel numbers, `pose_from` takes the places of the joints, and `compare` shows the picture, the character through the same camera, and both on top of each other. Generate a before and an after picture, let the AI pose the first and last frame, and the move between them is done. `skeleton` saves the coloured skeleton of any frame, to make more pictures from.
+
 If Neko Animation is open, the AI works in that window. You watch, keep working, and every change it makes is one Undo. If it is closed, the AI gets a hidden window of its own.
 
 ```sh
@@ -74,6 +79,8 @@ Only programs running as you can connect. Files are never replaced unless the AI
 | Ctrl+I | Import animations |
 | Ctrl+Z, Ctrl+Shift+Z | Undo, redo |
 | B G T | Bones, ghosts, trail |
+| H | Hands |
+| O R | Coloured skeleton, pose from a picture |
 | Shift+drag on the ruler | Choose frames for the Action tools (Esc: none) |
 
 Press **Help** in the app for the full list.
@@ -84,6 +91,7 @@ Press **Help** in the app for the full list.
 - Unity does not show vertex colours, or a colour tint on top of a texture, with the material it makes for an FBX. In Unity, use Extract Textures on the model to see its textures.
 - Unity simplifies animation when it imports. For feet that hold perfectly still, set Anim. Compression to Off on the model's Animation tab.
 - A `.gltf` that keeps its data in separate files has to be saved as `.glb` first.
+- A picture has no depth. From the front, a hand or knee that comes forward is a good guess, not a measurement: look from the side, and scroll on a dot to bring it nearer or further. The app does not find the body in a picture by itself; you, or an AI that can see, place the dots.
 - There is no curve editor: shape the motion with keys and easing.
 - An animation file without a model needs a resting pose (standing, arms out or down) to be matched to another skeleton. Most have one. If the app says it is missing, import the file together with a T-pose file from the same pack.
 - When two hands hold one handle, they stay the same distance apart as in the original. If your prop is a different size, adjust the second hand yourself.

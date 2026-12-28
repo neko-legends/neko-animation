@@ -463,6 +463,17 @@ export class Timeline {
       ctx.fillStyle = `color-mix(in srgb, ${c.accent} 42%, transparent)`
       ctx.fillRect(a, 2, b - a, RULER - 4)
     }
+    // Frames with a picture to pose from.
+    for (const p of ed.clip.pictures ?? []) {
+      const x = this.x(p.f)
+      ctx.strokeStyle = c.accent
+      ctx.lineWidth = 1.2
+      ctx.strokeRect(x - 5, RULER - 8, 10, 7)
+      ctx.fillStyle = c.accent
+      ctx.beginPath()
+      ctx.moveTo(x - 4, RULER - 2); ctx.lineTo(x - 1, RULER - 6); ctx.lineTo(x + 1, RULER - 4); ctx.lineTo(x + 2.500, RULER - 5.500); ctx.lineTo(x + 4, RULER - 2)
+      ctx.fill()
+    }
     ctx.fillStyle = c.dim
     for (let f = Math.ceil(from / step) * step; f <= to; f += step) if (Math.abs(this.x(f) + 9 - this.x(ed.frame)) > 26) ctx.fillText(String(f), this.x(f) + 3, RULER / 2)
     const px = this.x(ed.frame)

@@ -1,12 +1,17 @@
 import { Quaternion, Vector3 } from 'three'
 import * as C from '../core/clip'
-import { HAND_SHAPES, type HandShape } from '../core/hands'
+import { fan, fingerOf, HAND_SHAPES, type FingerPose, type HandShape, type HandSide } from '../core/hands'
+import { FINGERS } from '../core/names'
+import { POINTS, projector, skeletonOf, toJson, type Fit, type Point, type PointName, type Skeleton, type Solved } from '../core/openpose'
 import { worldPos } from '../core/ik'
+import { bendAngle } from '../core/pose'
 import { PARTS, partBones, SPINS, type BodyPart } from '../core/moves'
 import type { Limb } from '../core/rig'
-import { EASES, parseTrackId, type Clip, type Ease } from '../core/types'
+import { EASES, parseTrackId, type Clip, type ClipPicture, type Ease } from '../core/types'
 import type { Editor, ExportFormat } from '../app/editor'
 import type { Look, Viewport } from '../app/viewport'
+import { dotSize, drawGrid, drawSkeleton, newCanvas, png, skeletonPng } from '../app/bones'
+import { imageOf, readSkeleton } from '../app/pictures'
 import { inspect } from './inspect'
 
 /** What the host sends and gets back. Files travel as bytes; the host turns paths into bytes and back. */
@@ -47,6 +52,8 @@ const TURN: Schema = {
 const FRAME = int('Frame to work on. Leave out for the current frame.')
 const PATH = str('Full path on this computer.')
 const LOOKS = ['front', 'back', 'left', 'right', 'top', 'three-quarter', 'keep'] as const
+
+const VIEW = num('Side the picture shows, as degrees the viewer stands round to the character\'s left: 0 from the front (default), 90 from its left, 180 from behind, -90 from its right.')
 
 const OVER = {
   over: { ...list({ type: 'integer' }, 'First and last frame this counts for, like [20, 34]. Use it to correct recorded motion, which has a key on every frame.'), minItems: 2, maxItems: 2 },
@@ -130,15 +137,6 @@ function target(ed: Editor, i: number, a: { to?: number[]; by?: number[]; from?:
   const start = a.from === 'rest' ? ed.rig.nodes[i]!.restWorldP.clone() : worldPos(ed.rig.nodes[i]!.object)
   return start.add(toScene(ed, a.by!))
 }
-/** How far to swing an elbow or knee so it points as near as it can to a direction. */
-function bendAngle(ed: Editor, l: Limb, toward: Vector3): number {
-  const [a, b, c] = [l.upper, l.middle, l.end].map((i) => worldPos(ed.rig.nodes[i]!.object)) as [Vector3, Vector3, Vector3]
-  const axis = c.sub(a).normalize()
-  const now = b.sub(a).projectOnPlane(axis)
-  const want = toward.clone().projectOnPlane(axis)
-  if (now.length() < 1e-6 * ed.rig.height || want.length() < 1e-6) return 0
-  return Math.atan2(new Vector3().crossVectors(now, want).dot(axis), now.dot(want))
-}
 /** Names of the keys in a stretch of frames, for all or some bones and face shapes. */
 function keysIn(ed: Editor, a: { frames?: number[]; bones?: string[] }): Set<string> {
   const [from, to] = a.frames ? [Math.min(...a.frames), Math.max(...a.frames)] : [0, ed.clip.length]
@@ -150,12 +148,33 @@ const mayReplace = (ed: Editor, discard: unknown): void => {
   if (ed.dirty && !discard) throw new Error('The open animation has changes that were never saved to a file. Use save first, or pass discard: true if the person agrees to lose them.')
 }
 
+function pictureFor(ed: Editor): ClipPicture {
+  const p = ed.clip.pictures?.find((x) => x.f === ed.wholeFrame)
+  if (!p) throw new Error(`There is no picture on frame ${ed.wholeFrame}. ${ed.clip.pictures?.length ? `There is one on: ${ed.clip.pictures.map((x) => x.f).join(', ')}.` : 'Add one with reference.'}`)
+  return p
+}
+/** A camera that shows the whole character, standing in the lower part of the picture. */
+function frameFit(ed: Editor, view: number, size: { width: number; height: number }): Fit {
+  const marks = Object.values(skeletonOf(ed.rig, projector(ed.rig, { view, scale: 1, x: 0, y: 0 })).body)
+  const [xs, ys] = [marks.map((m) => m[0]), marks.map((m) => m[1])]
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)]
+  const scale = Math.min((size.width * 0.8) / Math.max(1e-6, x1 - x0), (size.height * 0.8) / Math.max(1e-6, y1 - y0))
+  return { view, scale, x: size.width / 2 - ((x0 + x1) / 2) * scale, y: size.height / 2 - ((y0 + y1) / 2) * scale }
+}
+function reportFit(ed: Editor, s: Solved): Json {
+  const cm = Object.entries(s.off).map(([n, px]) => [n, Math.round(((px / s.fit.scale) * metres(ed)) * 1000) / 10] as const).filter(([, v]) => v >= 2).sort((a, b) => b[1] - a[1])
+  return {
+    facing: Math.round(s.facing), pixelsForEachMetre: Math.round(s.fit.scale / metres(ed)), floorAtPixel: Math.round(s.fit.y),
+    ...(cm.length ? { centimetresOff: Object.fromEntries(cm) } : { fits: 'every point is within 2 cm' }), ...(s.notes.length ? { notes: s.notes } : {}), ...(ed.missed.length ? { outOfReach: ed.missed } : {}),
+  }
+}
+
 function status({ ed }: App): Json {
   const c = ed.clip
   return {
     model: ed.model.file.name, height: Math.round(ed.rig.height * metres(ed) * 1000) / 1000, bones: ed.rig.nodes.length, faceShapes: ed.rig.morphs.length,
     animation: { name: c.name, fps: c.fps, length: c.length, seconds: c.length / c.fps, loop: c.loop, keys: count(ed), keyFrames: C.keyFrames(c).length > 40 ? `${C.keyFrames(c).length} frames` : C.keyFrames(c) },
-    animations: ed.clips.map((x) => x.name), props: ed.props.map((p) => p.name), frame: ed.wholeFrame, unsaved: ed.dirty, posedButNotKeyed: ed.unkeyed,
+    animations: ed.clips.map((x) => x.name), props: ed.props.map((p) => p.name), ...(c.pictures?.length ? { pictures: c.pictures.map((p) => p.f) } : {}), frame: ed.wholeFrame, unsaved: ed.dirty, posedButNotKeyed: ed.unkeyed,
     limbs: ed.limbs.map((l) => ({ id: l.id, ik: ed.ikOn(l.id), at: fromScene(ed, worldPos(ed.rig.nodes[l.end]!.object)), pins: c.pins.filter((p) => p.limb === l.id).map((p) => ({ from: p.start, to: p.end ?? 'end', holdsAngle: p.lockRot, ease: p.ease })) })),
     outOfReach: ed.missed, undo: ed.canUndo ?? null, redo: ed.canRedo ?? null,
   }
@@ -303,7 +322,7 @@ export const COMMANDS: Record<string, Command> = {
         widely(ed, a, () => ed.moveTip(l, at, turned))
         if (pin && a.angle) ed.changePin(pin.id, { rot: turned.toArray() as [number, number, number, number] })
       }
-      if (a.bend) widely(ed, a, () => ed.swivelLimb(l, bendAngle(ed, l, toScene(ed, a.bend))))
+      if (a.bend) widely(ed, a, () => ed.swivelLimb(l, bendAngle(ed.rig, l, toScene(ed, a.bend))))
       const off = at ? worldPos(o.object).distanceTo(at) * metres(ed) : 0
       return { frame: ed.wholeFrame, at: fromScene(ed, worldPos(o.object)), ...(off > 0.002 ? { tooFarBy: Math.round(off * 1000) / 1000, advice: 'Out of reach. Move the body closer or pick a nearer place.' } : {}) }
     },
@@ -323,19 +342,152 @@ export const COMMANDS: Record<string, Command> = {
     },
   },
   hand: {
-    about: 'Shapes the fingers and keys them.',
-    args: { frame: FRAME, side: one(['left', 'right', 'both'], 'Which hand.'), shape: one(Object.keys(HAND_SHAPES), 'A ready-made shape.'), fingers: { type: 'object', description: 'Or your own: 0 straight, 1 closed. Fingers left out keep the shape, or are straight.', additionalProperties: false, properties: Object.fromEntries(['thumb', 'index', 'middle', 'ring', 'little'].map((f) => [f, num('0 to 1')])) }, ...OVER },
+    about: 'Shapes the fingers one by one and keys them, and turns the whole hand: where the fingers point and which way the palm faces. Do this after reach, which moves the arm.',
+    args: {
+      frame: FRAME, side: one(['left', 'right', 'both'], 'Which hand.'), shape: one(Object.keys(HAND_SHAPES), 'A ready-made shape for all fingers.'),
+      fingers: { type: 'object', description: 'Changes on top. Each finger is a number, 0 straight to 1 closed, or {"bend": [knuckle, middle, tip], "spread": -1 to 1}. Fingers left out stay as they are.', additionalProperties: false, properties: Object.fromEntries(FINGERS.map((f) => [f, { description: '0 to 1, or bend and spread' }])) },
+      spread: num('Fans all fingers out (1) or presses them together (-1).'),
+      point: { ...spot(''), description: 'Direction the fingers point, as [left, up, forward]. With side both, left means outward for each hand.' }, palm: { ...spot(''), description: 'Direction the palm faces, the same way. For palms pressed together: point [0, 1, 0], palm [-1, 0, 0].' }, ...OVER,
+    },
     required: ['side'],
     run: ({ ed }, a) => {
       go(ed, a.frame)
-      if (!a.shape && !a.fingers) throw new Error('Give "shape" or "fingers".')
-      const shape = { ...HAND_SHAPES[a.shape ?? 'Open'], ...a.fingers } as HandShape
-      const sides = a.side === 'both' ? (['left', 'right'] as const) : [a.side as 'left' | 'right']
+      if (!a.shape && !a.fingers && a.spread === undefined && !a.point) throw new Error('Give "shape", "fingers", "spread" or "point".')
+      if (!a.point !== !a.palm) throw new Error('Give "point" and "palm" together.')
+      const sides = a.side === 'both' ? (['left', 'right'] as const) : [a.side as HandSide]
+      const wanted = Object.fromEntries(Object.entries((a.fingers ?? {}) as Json).map(([f, v]) => {
+        const p = (typeof v === 'number' ? { bend: [v, v, v] } : v) as { bend?: number | number[]; spread?: number }
+        const bend = typeof p?.bend === 'number' ? [p.bend, p.bend, p.bend] : p?.bend
+        if (!p || typeof p !== 'object' || (bend && (!Array.isArray(bend) || bend.length !== 3 || !bend.every(Number.isFinite))) || (p.spread !== undefined && !Number.isFinite(p.spread))) throw new Error(`${f} should be a number, or {"bend": [knuckle, middle, tip], "spread": 0}.`)
+        return [f, { bend, spread: p.spread }]
+      }))
+      const out: Json = {}
       for (const s of sides) {
         if (!ed.rig.human.has(`${s}:index1`)) throw new Error(`This model has no finger bones on its ${s} hand.`)
-        widely(ed, a, () => ed.hand(s, shape))
+        const now = ed.handNow(s)
+        const base = (a.shape ? HAND_SHAPES[a.shape] : {}) as HandShape
+        const shape = Object.fromEntries(FINGERS.flatMap((f): [string, FingerPose][] => {
+          const change = wanted[f]
+          if (!base[f] && base[f] !== 0 && !change && a.spread === undefined) return []
+          const from = base[f] === undefined ? now[f] : fingerOf(base[f]!)
+          return [[f, { bend: change?.bend ?? from.bend, spread: change?.spread ?? (a.spread === undefined ? from.spread : fan(f, a.spread)) }]]
+        })) as HandShape
+        if (Object.keys(shape).length) widely(ed, a, () => ed.hand(s, shape))
+        if (a.point) {
+          // Outward is the other way for the right hand.
+          const own = (v: number[]): Vector3 => toScene(ed, a.side === 'both' && s === 'right' ? [-v[0]!, v[1]!, v[2]!] : v)
+          if (!widely(ed, a, () => ed.aimHand(s, own(a.point), own(a.palm)))) throw new Error('"point" and "palm" have to be two different directions, not along one line.')
+        }
+        out[s] = Object.fromEntries(Object.entries(ed.handNow(s)).map(([f, p]) => [f, { bend: p.bend.map((v) => Math.round(v * 100) / 100), spread: Math.round(p.spread * 100) / 100 }]))
       }
-      return { frame: ed.wholeFrame, shape }
+      return { frame: ed.wholeFrame, ...out }
+    },
+  },
+  reference: {
+    about: 'Keeps pictures to pose from, each on its own frame: a before picture on the first frame and an after picture on the last, for example. add and look show you the picture under a grid with pixel numbers, so you can read off where the joints are and give them to pose_from.', file: 'in', required: ['action'],
+    args: { action: one(['add', 'look', 'list', 'remove'], 'look, and remove, work on the picture for the frame.'), path: str('add: full path of a PNG, JPG or WebP.'), frame: FRAME, view: VIEW, grid: yes('Draw the grid. Default true.') },
+    run: async ({ ed }, a) => {
+      go(ed, a.frame)
+      const all = () => ({ pictures: (ed.clip.pictures ?? []).map((p) => ({ frame: p.f, file: p.source.replace(/^picture:/, ''), width: p.width, height: p.height, view: p.view, posed: !!p.fit })) })
+      if (a.action === 'list') return all()
+      if (a.action === 'add') {
+        const f = (a.files as InFile[] | undefined)?.[0]
+        if (!f) throw new Error('add needs the "path" of a picture, and cannot be used inside a batch.')
+        await ed.addPicture(f.name, f.data, a.view ?? 0)
+      }
+      const p = pictureFor(ed)
+      if (a.action === 'remove') { ed.removePicture(p.id); return all() }
+      const [canvas, ctx] = newCanvas(p)
+      ctx.drawImage(await imageOf(ed, p), 0, 0)
+      if (a.grid !== false) drawGrid(ctx, p)
+      return { picture: await png(canvas), result: { ...all(), shown: p.f, next: 'Give the joints to pose_from in pixels. Left and right are the character\'s own, so from the front its left hand is on the right of the picture.' } }
+    },
+  },
+  pose_from: {
+    about: 'Poses the whole body from the 18 points of the coloured OpenPose skeleton: read them off a picture and give them here, or give a file (OpenPose JSON, or a PNG of the skeleton). Knees and hands are taken to come forward unless a point says otherwise. Then look with compare, and correct with pose_from again, reach, turn or hand.', file: 'in',
+    args: {
+      frame: FRAME,
+      points: { type: 'object', additionalProperties: false, description: 'Places of the joints in pixels of the picture, [x, y], or [x, y, depth]: 1 is as far towards the viewer as the bone from the joint before it allows, 0 level with it, -1 away. Left and right are the character\'s own. Shoulders and hips are needed. Points given before for this picture are kept, so you can correct a few.', properties: Object.fromEntries(POINTS.map((n) => [n, { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 } as Schema])) },
+      path: str('Or a file with the skeleton: .json or a picture of it.'), view: VIEW, facing: num('Degrees the body is turned to its own left. Worked out when left out.'),
+      like: int('Same camera as the picture on this frame: keeps its size and floor, so a jump really leaves the ground.'), floor: num('Pixel height of the floor, under the soles. Otherwise the lower foot stands on it.'), top: num('Pixel height of the top of the head, for someone who stands up straight. With floor this gives the exact size, which is better than measuring limbs.'),
+    },
+    run: async ({ ed }, a) => {
+      go(ed, a.frame)
+      const p = ed.clip.pictures?.find((x) => x.f === ed.wholeFrame)
+      const file = (a.files as InFile[] | undefined)?.[0]
+      if (a.path && !file) throw new Error('A file cannot be used inside a batch.')
+      if (!file === !a.points) throw new Error('Give either "points" or "path".')
+      if (a.top !== undefined && !(a.floor > a.top)) throw new Error('"top" needs "floor" too, further down in the picture.')
+      const read = file ? await readSkeleton(file, p) : undefined
+      const skeleton: Skeleton = read?.skeleton ?? { body: { ...p?.points, ...a.points } as Partial<Record<PointName, Point>>, hands: {} }
+      const other = a.like === undefined ? undefined : ed.clip.pictures?.find((x) => x.f === a.like)
+      if (a.like !== undefined && !other?.fit) throw new Error(`The picture on frame ${a.like} was not posed yet.`)
+      const centre = other?.fit?.x ?? (p ?? read?.size)?.width
+      const o = {
+        ...(a.view !== undefined ? { view: a.view } : p ? { view: p.view } : {}), ...(a.facing !== undefined ? { facing: a.facing } : {}),
+        ...(other ? { scale: other.fit!.scale, floor: other.fit!.y } : {}), ...(a.floor !== undefined ? { floor: a.floor } : {}), ...(a.top !== undefined ? { scale: (a.floor - a.top) / ed.rig.height } : {}), ...(centre === undefined ? {} : { centre: other ? centre : centre / 2 }),
+      }
+      const solved = p ? ed.posePicture(p.id, skeleton, o) : ed.poseFrom(skeleton, o)
+      return { frame: ed.wholeFrame, ...reportFit(ed, solved) }
+    },
+  },
+  compare: {
+    about: 'Shows the picture on a frame, the character through the same camera, and both on top of each other with the coloured skeleton. Use it to see what is still different.', quiet: true, file: 'out',
+    args: { frame: FRAME, size: int('Height of each picture in pixels, 256 to 1536. Default 800.'), close: str('Only the part around this bone, like left hand or head.'), path: PATH, overwrite: yes('Replace the file if it exists.') },
+    run: async ({ ed, view }, a) => {
+      go(ed, a.frame)
+      const p = pictureFor(ed)
+      if (!p.fit) throw new Error('Pose this picture first with pose_from, so it is known how the two line up.')
+      const image = await imageOf(ed, p)
+      const { rig } = ed
+      ed.refresh()
+      const project = projector(rig, p.fit)
+      // The part of the picture that is shown.
+      let [x, y, w, ht] = [0, 0, p.width, p.height]
+      if (a.close !== undefined) {
+        const [cx, cy] = project(worldPos(rig.nodes[bone(ed, a.close)]!.object))
+        w = ht = rig.height * p.fit.scale * 0.24
+        ;[x, y] = [cx - w / 2, cy - ht / 2]
+      }
+      const tall = Math.max(256, Math.min(1536, a.size ?? 800))
+      const k = tall / ht
+      const size = { width: Math.round(w * k), height: tall }
+      const mine = view.through({ ...p.fit, x: p.fit.x - x, y: p.fit.y - y }, { width: w, height: ht }, size)
+      const bones = skeletonOf(rig, (v) => { const [px, py] = project(v); return [(px - x) * k, (py - y) * k] })
+      const [canvas, ctx] = newCanvas({ width: size.width * 3, height: tall }, '#888')
+      const photo = (at: number): void => {
+        ctx.save()
+        ctx.beginPath(); ctx.rect(at, 0, size.width, tall); ctx.clip()
+        ctx.drawImage(image, at - x * k, -y * k, p.width * k, p.height * k)
+        ctx.restore()
+      }
+      photo(0)
+      ctx.drawImage(mine, size.width, 0)
+      photo(size.width * 2)
+      ctx.globalAlpha = 0.5
+      ctx.drawImage(mine, size.width * 2, 0)
+      ctx.globalAlpha = 0.9
+      const [layer, on] = newCanvas(size)
+      drawSkeleton(on, bones, dotSize(size) * 0.7)
+      ctx.drawImage(layer, size.width * 2, 0)
+      const data = await png(canvas)
+      return { picture: data, ...(a.path ? { file: { name: 'compare.png', data } } : {}), result: { frame: ed.wholeFrame, layout: 'The picture, the character, both together with the skeleton of the character.' } }
+    },
+  },
+  skeleton: {
+    about: 'Saves the coloured OpenPose skeleton of a frame, fingers too, for image tools that take one: as a PNG on black, or as JSON when the path ends in .json. With a posed picture on the frame it lines up with that picture.', quiet: true, file: 'out',
+    args: { frame: FRAME, path: PATH, view: VIEW, width: int('Default 768.'), height: int('Default 1024.'), hands: yes('With the fingers. Default true.'), overwrite: yes('Replace the file if it exists.') },
+    run: async ({ ed }, a) => {
+      go(ed, a.frame)
+      ed.refresh()
+      const p = ed.clip.pictures?.find((x) => x.f === ed.wholeFrame && x.fit)
+      const own = p && a.view === undefined && a.width === undefined && a.height === undefined
+      const size = own ? { width: p.width, height: p.height } : { width: Math.max(64, Math.min(4096, a.width ?? 768)), height: Math.max(64, Math.min(4096, a.height ?? 1024)) }
+      const s0 = skeletonOf(ed.rig, projector(ed.rig, own ? p.fit! : frameFit(ed, a.view ?? 0, size)))
+      const s: Skeleton = a.hands === false ? { body: s0.body, hands: {} } : s0
+      const picture = await skeletonPng(s, size)
+      const json = typeof a.path === 'string' && /\.json$/i.test(a.path)
+      return { picture, ...(a.path ? { file: { name: json ? 'skeleton.json' : 'skeleton.png', data: json ? new TextEncoder().encode(toJson(s, size)) : picture } } : {}), result: { frame: ed.wholeFrame, ...size, points: Object.fromEntries(Object.entries(s.body).map(([n, v]) => [n, v.map((x) => Math.round(x))])) } }
     },
   },
   face: {
@@ -518,11 +670,11 @@ export const COMMANDS: Record<string, Command> = {
   },
   view: {
     about: 'Changes what the person sees in the window: camera, bones, ghosts, trail, the selected bone.', quiet: true,
-    args: { look: one(LOOKS, 'Camera.'), bones: yes('Bones and handles.'), body: yes('The model.'), ghosts: yes('Poses before and after.'), trail: yes('Path of the selected bone.'), follow: yes('Camera moves along with a character that travels.'), select: str('Select this bone; an empty text selects nothing.'), auto_key: yes('Key every change the person makes.'), keep_angle: yes('Hands and feet keep their angle while the person drags them.') },
+    args: { look: one(LOOKS, 'Camera.'), bones: yes('Bones and handles.'), body: yes('The model.'), ghosts: yes('Poses before and after.'), trail: yes('Path of the selected bone.'), skeleton: yes('The coloured OpenPose skeleton, with dots the person can drag.'), hands: yes('The panel for fingers.'), picture_panel: yes('The panel for posing from pictures.'), follow: yes('Camera moves along with a character that travels.'), select: str('Select this bone; an empty text selects nothing.'), auto_key: yes('Key every change the person makes.'), keep_angle: yes('Hands and feet keep their angle while the person drags them.') },
     run: ({ ed, view }, a) => {
       if (a.look) view.look(a.look as Look)
-      const { bones: b, body, ghosts, trail, follow } = a
-      ed.setView(Object.fromEntries(Object.entries({ bones: b, mesh: body, ghosts, trail, follow }).filter(([, v]) => v !== undefined)))
+      const { bones: b, body, ghosts, trail, follow, skeleton, hands } = a
+      ed.setView(Object.fromEntries(Object.entries({ bones: b, mesh: body, ghosts, trail, follow, skeleton, hands, picture: a.picture_panel }).filter(([, v]) => v !== undefined)))
       if (a.select !== undefined) ed.select(a.select ? bone(ed, a.select) : -1)
       if (a.auto_key !== undefined) ed.autoKey = a.auto_key
       if (a.keep_angle !== undefined) ed.keepAngle = a.keep_angle

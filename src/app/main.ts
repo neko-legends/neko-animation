@@ -4,6 +4,8 @@ import { call, tools, type App } from '../agent/commands'
 import { css, download, h, icon, toast } from './dom'
 import { Editor, type ExportFormat } from './editor'
 import { extension, loadModel, MODEL_TYPES } from './load'
+import { handPanel } from './hands'
+import { picturePanel } from './pictures'
 import { leftPanel, rightPanel, transport } from './panels'
 import { forget, keepModel, keepState, lastSession } from './store'
 import { Timeline } from './timeline'
@@ -84,6 +86,10 @@ function choose(title: string, text: string, options: readonly (readonly [string
 async function dropped(files: readonly File[]): Promise<void> {
   const file = files[0]!
   if (files.length > 1) return importFiles(files)
+  if (['png', 'jpg', 'jpeg', 'webp'].includes(extension(file.name))) {
+    await ed.addPicture(file.name, await file.arrayBuffer()).then(() => ed.setView({ picture: true })).catch(say)
+    return
+  }
   if (!MODEL_TYPES.includes(extension(file.name))) return openFile(file)
   document.body.classList.add('busy')
   try {
@@ -173,14 +179,14 @@ function viewBar(): void {
   const looks = [['Front', 'front', '1'], ['Side', 'left', '3'], ['Back', 'back', '4'], ['Top', 'top', '7'], ['Fit', 'keep', 'F']] as const
   for (const [label, from, key] of looks) bar.append(h('button', { type: 'button', title: `${label} (${key})`, onclick: () => view.look(from) }, label))
   bar.append(h('span', { class: 'gap' }))
-  for (const [label, key, title] of [['Bones', 'bones', 'Show bones and handles (B)'], ['Body', 'mesh', 'Show the model itself'], ['Follow', 'follow', 'The camera moves along with a character that travels'], ['Ghosts', 'ghosts', 'See the previous key (pink) and next key (green) behind the pose (G)'], ['Trail', 'trail', 'Draw the path of the selected bone (T)']] as const) {
+  for (const [label, key, title] of [['Bones', 'bones', 'Show bones and handles (B)'], ['Body', 'mesh', 'Show the model itself'], ['Follow', 'follow', 'The camera moves along with a character that travels'], ['Ghosts', 'ghosts', 'See the previous key (pink) and next key (green) behind the pose (G)'], ['Trail', 'trail', 'Draw the path of the selected bone (T)'], ['Skeleton', 'skeleton', 'The coloured OpenPose skeleton. Drag its dots to pose (O)'], ['Hands', 'hands', 'Shape the fingers of each hand (H)'], ['Picture', 'picture', 'Pose from a picture (R)']] as const) {
     const el = h('button', { type: 'button', class: 'toggle', title, onclick: () => ed.setView({ [key]: !ed.view[key] }) }, label)
     const run = (): void => el.setAttribute('aria-pressed', String(ed.view[key]))
     ed.on(run)
     run()
     bar.append(el)
   }
-  $('view').append(bar)
+  $('view').append(bar, handPanel(ed, (bone) => view.lookAt(bone)), picturePanel(ed))
 }
 
 function helpDialog(): void {
@@ -188,7 +194,7 @@ function helpDialog(): void {
     ['Space', 'Play or pause'], ['← →', 'One frame back or forward (Shift: ten)'], [', .', 'Previous or next key'], ['Home End', 'First or last frame'],
     ['Ctrl+I', 'Import animations from other files'], ['K', 'Save the whole pose (Shift+K: only the selected bone)'], ['W E', 'Move or rotate'], ['I', 'IK on or off for the selected limb'], ['P', 'Pin or let go of the selected hand or foot'],
     ['Del', 'Delete the selected keys'], ['Ctrl+C Ctrl+V', 'Copy and paste keys, or the whole pose if no keys are selected'], ['Ctrl+Z Ctrl+Shift+Z', 'Undo and redo'],
-    ['B G T', 'Bones, ghosts, trail'], ['1 3 4 7 F', 'Front, side, back, top, fit'], ['Ctrl+wheel', 'Zoom the timeline'], ['Shift+drag', 'On the ruler: choose frames for the Action tools (Esc: none)'],
+    ['B G T', 'Bones, ghosts, trail'], ['H', 'Hands: shape the fingers'], ['O R', 'Coloured skeleton, pose from a picture'], ['1 3 4 7 F', 'Front, side, back, top, fit'], ['Ctrl+wheel', 'Zoom the timeline'], ['Shift+drag', 'On the ruler: choose frames for the Action tools (Esc: none)'],
   ]
   const d = h('dialog', { id: 'help' },
     h('header', {}, h('h1', {}, 'How it works'), h('button', { type: 'button', 'aria-label': 'Close', onclick: () => d.close() }, icon('close'))),
@@ -197,6 +203,8 @@ function helpDialog(): void {
       h('li', {}, 'You only make the poses that matter: the app fills in the frames between. ', h('b', {}, 'Tween'), ' chooses how: “Start slow, end fast” for a strike, “Start fast, end slow” for a landing. Its slider adds a pose between two others.'),
       h('li', {}, 'Drag a square handle to move a hand or foot. With ', h('b', {}, 'IK'), ' on, the whole arm or leg follows. Drag a knee or elbow to swing it.'),
       h('li', {}, h('b', {}, 'Pin'), ' a foot and it stays exactly there while you move the body. Go to a later frame and press Pin again to let go. Drag the ends of the bar in the timeline to change when.'),
+      h('li', {}, h('b', {}, 'Hands'), ' opens a panel with both hands. Pull a fingertip down to close the finger and sideways to spread it.'),
+      h('li', {}, h('b', {}, 'Picture'), ' poses the character like a picture: lay the coloured dots over the body in it. Put one picture on the first frame and one on the last, and the app makes the move between. ', h('b', {}, 'Skeleton'), ' shows the same dots on the character, and you can drag them there too.'),
       h('li', {}, h('b', {}, 'Import'), ' adds animations from other files to this character, even when they were made for a different skeleton. Under Props you can put a sword or your own model in a hand.'),
       h('li', {}, h('b', {}, 'Action'), ' is for fights and stunts: choose frames with Shift on the ruler, then spin, flip, speed up, pause on a hit, or build one move out of several. To correct recorded motion, change “This frame” beside Key pose to one of the wider choices first.'),
       h('li', {}, 'Export gives you the model with its animations as GLB or FBX, for Unity, Unreal, Godot, Blender or the web. “FBX, animation only” leaves the model out, for a character your game already has.')),
@@ -251,6 +259,7 @@ window.addEventListener('keydown', (e) => {
     i: () => (limb ? ed.toggleIk(limb.id) : toast('Select a hand or foot first.')),
     p: () => (limb ? ed.togglePin(limb) : toast('Select a hand or foot first.')),
     b: () => ed.setView({ bones: !ed.view.bones }), g: () => ed.setView({ ghosts: !ed.view.ghosts }), t: () => ed.setView({ trail: !ed.view.trail }),
+    h: () => ed.setView({ hands: !ed.view.hands }), o: () => ed.setView({ skeleton: !ed.view.skeleton }), r: () => ed.setView({ picture: !ed.view.picture }),
     f: () => view.look('keep'), 1: () => view.look('front'), 3: () => view.look('left'), 4: () => view.look('back'), 7: () => view.look('top'),
     Delete: () => ed.deleteSelectedKeys(), Backspace: () => ed.deleteSelectedKeys(),
     Escape: () => { ed.setRange(undefined); ed.selectKeys(new Set()); ed.select(-1) },

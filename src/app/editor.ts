@@ -4,17 +4,18 @@ import * as C from '../core/clip'
 import { reduceTrack } from '../core/curve'
 import type { FbxImage } from '../core/fbx'
 import { attachGlb, injectAnimations, readGlb } from '../core/glb'
-import { HAND_SHAPES, handPose, type HandShape } from '../core/hands'
-import { worldPos, worldRot } from '../core/ik'
+import { aimHand, HAND_SHAPES, handPose, readHand, type HandPose, type HandShape, type HandSide } from '../core/hands'
+import { setWorldRot, turnInWorld, worldPos, worldRot } from '../core/ik'
 import { mirrorPose } from '../core/mirror'
 import * as M from '../core/moves'
+import { bodyMarks, solvePose, type PointName, type Skeleton, type SolveOptions, type Solved } from '../core/openpose'
 import { anchorPin, applyPose, keyLimb, reach, readChannel, restValue, swivel } from '../core/pose'
-import { packProject, unpackProject, type ModelFile, type ProjectState, type PropFiles } from '../core/project'
+import { packProject, PICTURE, unpackProject, type ModelFile, type ProjectState, type PropFiles } from '../core/project'
 import { BUILT_IN, makeSword, placeProp, seat, showProp, standUp, stayOn, type Movers, type Prop } from '../core/props'
 import { inBetween, posesAround, setEaseAt } from '../core/tween'
 import { borrowRest, findRest, retarget } from '../core/retarget'
 import { customLimb, type Limb } from '../core/rig'
-import { newId, trackId, type Channel, type Clip, type Ease, type Hold, type Pin } from '../core/types'
+import { newId, trackId, type Channel, type Clip, type ClipPicture, type Ease, type Hold, type Pin } from '../core/types'
 import { loadModel, loadProp, mannequinModel, type LoadedModel } from './load'
 import { pictureOf } from './picture'
 
@@ -55,7 +56,7 @@ export class Editor {
   range: readonly [number, number] | undefined
   /** What a change of pose counts for: only its own frame, frames around it, or the whole stretch. */
   reachOf: { mode: 'frame' | 'around' | 'range' | 'same'; fade: number } = { mode: 'frame', fade: 6 }
-  view = { follow: true, bones: true, trail: false, ghosts: false, mesh: true }
+  view = { follow: true, bones: true, trail: false, ghosts: false, mesh: true, skeleton: false, hands: false, picture: false }
   /** Limbs whose pin is out of reach right now. */
   missed: string[] = []
   dirty = false
@@ -384,6 +385,99 @@ export class Editor {
     if (!pose.size) return
     for (const [i, q] of pose) this.rig.nodes[i]!.object.quaternion.copy(q)
     this.write([...pose.keys()].map((i) => [i, 'q']), 'Hand shape')
+  }
+
+  /** How the fingers are at this frame. */
+  handNow(side: HandSide): HandPose { return readHand(this.rig, side) }
+  /** Turns a whole hand: where the fingers point and which way the palm faces, as directions in the scene. */
+  aimHand(side: HandSide, points: Vector3, palm: Vector3): boolean {
+    const turn = aimHand(this.rig, side, points, palm)
+    const i = this.rig.human.get(`${side}:hand`)
+    if (!turn || i === undefined) return false
+    setWorldRot(this.rig.nodes[i]!.object, turn)
+    this.commitRotation(i)
+    return true
+  }
+
+  // ---------- poses from pictures ----------
+
+  /** Pulls a point of the trunk or head to a place: the hips move, the spine bends, the head looks. */
+  pullPoint(name: PointName, to: Vector3): void {
+    const { rig } = this
+    const at = bodyMarks(rig)[name]
+    const hips = rig.human.get('center:hips')
+    if (!at || hips === undefined) return
+    if (name.endsWith('_hip')) {
+      const o = rig.nodes[hips]!.object
+      const place = worldPos(o).add(to).sub(at)
+      o.position.copy(o.parent ? o.parent.worldToLocal(place) : place)
+      o.updateMatrixWorld(true)
+      this.commitMove(hips)
+      return
+    }
+    const spine = [...rig.human].filter(([s]) => s.startsWith('center:spine')).map(([, i]) => i)
+    const head = ['center:neck', 'center:head'].flatMap((s) => rig.human.get(s as 'center:neck') ?? [])
+    const bones = (name === 'neck' || name.endsWith('_shoulder') ? spine : head).sort((a, b) => rig.nodes[a]!.depth - rig.nodes[b]!.depth)
+    if (!bones.length) return
+    // Every bone takes its share, and the last one brings the point there.
+    bones.forEach((i, k) => {
+      const o = rig.nodes[i]!.object
+      const pivot = worldPos(o)
+      const now = bodyMarks(rig)[name]!.sub(pivot)
+      const wanted = to.clone().sub(pivot)
+      if (now.length() < 1e-9 || wanted.length() < 1e-9) return
+      turnInWorld(o, new Quaternion().slerp(new Quaternion().setFromUnitVectors(now.normalize(), wanted.normalize()), 1 / (bones.length - k)))
+    })
+    this.write(bones.map((i) => [i, 'q']), `Move ${name.replace('_', ' ')}`)
+  }
+
+  /** Poses the whole body from the points of a coloured skeleton, on the current frame. */
+  poseFrom(skeleton: Skeleton, o: SolveOptions = {}): Solved {
+    this.refresh()
+    try {
+      const solved = solvePose(this.rig, skeleton, o)
+      const fingers = new Set([...this.rig.human].filter(([s]) => /:(thumb|index|middle|ring|little)\d/.test(s) && !skeleton.hands[s.split(':')[0] as HandSide]).map(([, i]) => i))
+      const hips = this.rig.human.get('center:hips')!
+      this.write([...[...new Set(this.rig.human.values())].filter((i) => !fingers.has(i)).map((i): [number, Channel] => [i, 'q']), [hips, 'p']], 'Pose from points')
+      return solved
+    } catch (e) {
+      this.refresh()
+      throw e
+    }
+  }
+  /** The picture for the current frame: the one on it, or the last one before it. */
+  get picture(): ClipPicture | undefined { return C.pictureAt(this.clip, this.wholeFrame) }
+  /** Puts a picture on the current frame, in place of one that is already there. */
+  async addPicture(name: string, data: ArrayBuffer, view = 0): Promise<ClipPicture> {
+    const image = await createImageBitmap(new Blob([data])).catch(() => { throw new Error(`${name} is not a picture that can be opened. Use PNG, JPG or WebP.`) })
+    const { width, height } = image
+    image.close()
+    let source = `${PICTURE}${name.replace(/[/\\]/g, '_')}`
+    for (let n = 2; this.propFiles.has(source); n++) source = `${PICTURE}${n}-${name.replace(/[/\\]/g, '_')}`
+    this.propFiles = new Map([...this.propFiles, [source, data]])
+    const picture: ClipPicture = { id: newId('picture'), f: this.wholeFrame, source, width, height, view }
+    this.setClip(C.setPicture(this.clip, picture), 'Add picture')
+    return picture
+  }
+  changePicture(id: string, change: Partial<Omit<ClipPicture, 'id' | 'source'>>, label = 'Change picture'): void {
+    const p = this.clip.pictures?.find((x) => x.id === id)
+    if (p) this.setClip(C.setPicture(this.clip, { ...p, ...change }), label)
+  }
+  removePicture(id: string): void { this.setClip(C.removePicture(this.clip, id), 'Remove picture') }
+  /** Poses the character like the points in a picture, on the picture's own frame. */
+  posePicture(id: string, skeleton: Skeleton, o: SolveOptions = {}): Solved {
+    const p = this.clip.pictures?.find((x) => x.id === id)
+    if (!p) throw new Error('That picture is not there any more.')
+    this.setFrame(p.f)
+    const own = !this.dragging
+    if (own) this.beginDrag('Pose from picture')
+    try {
+      const solved = this.poseFrom(skeleton, { view: p.view, centre: p.width / 2, ...(p.facing !== undefined ? { facing: p.facing } : {}), ...o })
+      this.changePicture(id, { view: solved.fit.view, fit: solved.fit, points: { ...skeleton.body } as Record<string, readonly number[]>, ...(o.facing !== undefined ? { facing: o.facing } : {}) })
+      return solved
+    } finally {
+      if (own) this.endDrag()
+    }
   }
 
   // ---------- IK and pins ----------
@@ -798,7 +892,7 @@ export class Editor {
 
   async restore(file: ModelFile, state: ProjectState, files: PropFiles, renderer: WebGLRenderer): Promise<void> {
     const model = await loadModel(file, renderer)
-    const looks = await Promise.all([...files].map(async ([name, bytes]) => [name, await loadProp(name, bytes, renderer)] as const))
+    const looks = await Promise.all([...files].filter(([name]) => !name.startsWith(PICTURE)).map(async ([name, bytes]) => [name, await loadProp(name, bytes, renderer)] as const))
     this.propModels = new Map([[BUILT_IN, this.propModels.get(BUILT_IN)!], ...looks])
     this.useModel(model, state, files)
   }

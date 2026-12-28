@@ -145,6 +145,7 @@ const HOW = `Neko Animation makes animations for rigged 3D characters. Start wit
 1. open the model, then animation {action: "new", name, length, fps}.
 2. pin the feet that stay on the floor, using "at" for a wider stance, and only then lower or move the body.
 3. Block the main poses with batch (move for the hips, turn for spine and head, reach for hands and feet with bend for elbows and knees, hand for fingers, face for expressions).
+   Or pose from pictures: put each on its frame with reference, read the joints off the grid, give them to pose_from, look with compare, then set the hands with hand.
    Or import ready-made animations from other files onto the open character, and put a sword or other model in a hand with prop.
 4. For a loop, copy frame 0 to the last frame with pose.
 5. Look with picture, measure with check, fix, and look again. Do not call it finished before you have looked.

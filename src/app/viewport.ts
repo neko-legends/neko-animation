@@ -1,5 +1,5 @@
 import {
-  AmbientLight, Box3, Color, DirectionalLight, GridHelper, HemisphereLight, Mesh, MeshBasicMaterial, Object3D, PCFShadowMap, PerspectiveCamera, Plane,
+  AmbientLight, Box3, Color, DirectionalLight, GridHelper, HemisphereLight, Mesh, MeshBasicMaterial, Object3D, OrthographicCamera, PCFShadowMap, PerspectiveCamera, Plane,
   PlaneGeometry, Quaternion, Raycaster, Scene, ShadowMaterial, SkinnedMesh, Vector2, Vector3, WebGLRenderer, type Material,
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
@@ -7,8 +7,10 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { clone as cloneRig } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { keyFrames } from '../core/clip'
 import { setWorldRot, worldPos, worldRot } from '../core/ik'
+import { bodyMarks, POINTS, skeletonOf, viewAxes, type Fit, type PointName, type Size, type Skeleton } from '../core/openpose'
 import { applyPose } from '../core/pose'
 import type { Limb, Rig } from '../core/rig'
+import { colorOf, drawSkeleton, newCanvas } from './bones'
 import { css, fitCanvas, h } from './dom'
 import type { Editor } from './editor'
 
@@ -20,6 +22,8 @@ const JOINT = 9
 type Grab =
   | { kind: 'tip'; limb: Limb; plane: Plane; offset: Vector3; angle: Quaternion }
   | { kind: 'swivel'; limb: Limb }
+  /** A coloured dot that is not a hand, foot, knee or elbow. */
+  | { kind: 'point'; name: PointName; plane: Plane; offset: Vector3 }
 
 export class Viewport {
   readonly renderer: WebGLRenderer
@@ -38,6 +42,7 @@ export class Viewport {
   private ghosts: { root: Object3D; nodes: Object3D[]; frame: number }[] = []
   private trail: Vector3[] = []
   private hover = -1
+  private hoverPoint: PointName | undefined
   private press: { x: number; y: number; grab?: Grab; moved: boolean } | undefined
   private stale = true
   /** Where the character stood when the camera last looked. */
@@ -144,6 +149,15 @@ export class Viewport {
     for (const n of rig.nodes) box.expandByPoint(worldPos(n.object))
     this.aimAt(box.getCenter(new Vector3()), Math.max(rig.height, box.getSize(new Vector3()).length() * 0.7), from)
     // This already looks at where the character is now, so following starts from here.
+    this.keepUp(false)
+  }
+  /** Brings the camera close to one bone, from where it already looks. */
+  lookAt(bone: number): void {
+    const size = this.ed.rig.height * 0.18
+    const at = worldPos(this.ed.rig.nodes[bone]!.object)
+    // The panel for hands covers the right of the view.
+    if (this.ed.view.hands) at.addScaledVector(new Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0), size * 0.3 * this.camera.aspect)
+    this.aimAt(at, size, 'keep')
     this.keepUp(false)
   }
   private aimAt(center: Vector3, size: number, from: Look): void {
@@ -264,6 +278,37 @@ export class Viewport {
     return new Uint8Array(await blob.arrayBuffer())
   }
 
+  /** The character through the eyes of a picture: the same side, size and place. Nothing in the window changes. */
+  through(fit: Fit, { width, height }: Size, size: Size): HTMLCanvasElement {
+    const { rig } = this.ed
+    const { near } = viewAxes(rig, fit.view)
+    const far = rig.height * 20
+    const camera = new OrthographicCamera(-fit.x / fit.scale, (width - fit.x) / fit.scale, fit.y / fit.scale, (fit.y - height) / fit.scale, rig.height * 0.01, far * 2)
+    camera.position.copy(near).multiplyScalar(far)
+    camera.lookAt(0, 0, 0)
+    const extras = [this.gizmo.getHelper(), this.grid, ...this.ghosts.map((g) => g.root)]
+    const seen = extras.map((o) => o.visible)
+    const [canvas, ctx] = newCanvas(size)
+    const [w, ht] = [canvas.width, canvas.height]
+    const gl = this.renderer.getContext()
+    const pixels = new Uint8Array(w * ht * 4)
+    try {
+      for (const o of extras) o.visible = false
+      for (const m of rig.meshes) m.visible = true
+      this.renderer.setPixelRatio(1)
+      this.renderer.setSize(w, ht, false)
+      this.renderer.render(this.scene, camera)
+      gl.readPixels(0, 0, w, ht, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+    } finally {
+      extras.forEach((o, k) => { o.visible = seen[k]! })
+      this.resize()
+    }
+    const image = ctx.createImageData(w, ht)
+    for (let y = 0; y < ht; y++) image.data.set(pixels.subarray((ht - 1 - y) * w * 4, (ht - y) * w * 4), y * w * 4)
+    ctx.putImageData(image, 0, 0)
+    return canvas
+  }
+
   private resize(): void {
     const { clientWidth: w, clientHeight: ht } = this.box
     if (!w || !ht) return
@@ -350,8 +395,25 @@ export class Viewport {
     }
     return this.body.size >= 10 && !this.body.has(i)
   }
+  /** The coloured skeleton as it stands on the screen. */
+  private skeleton(): Skeleton {
+    return skeletonOf(this.ed.rig, (p) => { const q = this.toScreen(p); return q.front ? [q.x, q.y] : undefined })
+  }
+  /** The coloured dot under the pointer. */
+  private hitPoint(x: number, y: number): PointName | undefined {
+    if (!this.ed.view.skeleton) return undefined
+    const { body } = this.skeleton()
+    let best: PointName | undefined
+    let near = HANDLE
+    for (const name of POINTS) {
+      const p = body[name]
+      const d = p ? Math.hypot(p[0] - x, p[1] - y) : Infinity
+      if (d < near) [near, best] = [d, name]
+    }
+    return best
+  }
   private hit(x: number, y: number): number {
-    if (!this.ed.view.bones) return -1
+    if (!this.ed.view.bones || this.ed.view.skeleton) return -1
     let best = -1
     let near = Infinity
     for (const j of this.joints()) {
@@ -383,16 +445,24 @@ export class Viewport {
       delete this.press
       return
     }
-    const i = this.hit(x, y)
-    if (i < 0) return
-    const limb = ed.tipLimb(i)
-    if (limb && ed.movable(i)) {
+    const point = this.hitPoint(x, y)
+    const [side, joint] = point?.split('_') ?? []
+    const joined = point && ed.rig.limbs.find((l) => l.side === side && (joint === 'wrist' || joint === 'elbow' ? l.kind === 'arm' : (joint === 'ankle' || joint === 'knee') && l.kind === 'leg'))
+    const i = joined ? (joint === 'wrist' || joint === 'ankle' ? joined.end : joined.middle) : point ? -1 : this.hit(x, y)
+    if (point && !joined) {
+      const at = bodyMarks(ed.rig)[point]!
+      const plane = new Plane().setFromNormalAndCoplanarPoint(this.camera.getWorldDirection(new Vector3()), at)
+      this.press.grab = { kind: 'point', name: point, plane, offset: at.clone().sub(this.ray.ray.intersectPlane(plane, new Vector3()) ?? at) }
+    }
+    if (i < 0 && !this.press.grab) return
+    const limb = joint === 'elbow' || joint === 'knee' ? undefined : ed.tipLimb(i)
+    if (this.press.grab) { /* a dot of the trunk or head */ } else if (limb && (joined || ed.movable(i))) {
       const at = worldPos(ed.rig.nodes[i]!.object)
       const plane = new Plane().setFromNormalAndCoplanarPoint(this.camera.getWorldDirection(new Vector3()), at)
       const hit = this.ray.ray.intersectPlane(plane, new Vector3()) ?? at
       this.press.grab = { kind: 'tip', limb, plane, offset: at.sub(hit), angle: worldRot(ed.rig.nodes[i]!.object) }
     } else {
-      const bent = ed.limbs.find((l) => l.middle === i && (ed.ikOn(l.id) || ed.pinOf(l.id)))
+      const bent = ed.limbs.find((l) => l.middle === i && (joined || ed.ikOn(l.id) || ed.pinOf(l.id)))
       if (bent) this.press.grab = { kind: 'swivel', limb: bent }
     }
     if (this.press.grab) {
@@ -406,10 +476,12 @@ export class Viewport {
     const { x, y } = this.aim(e)
     const p = this.press
     if (!p) {
-      const i = this.gizmo.axis ? -1 : this.hit(x, y)
-      if (i !== this.hover) {
+      const point = this.gizmo.axis ? undefined : this.hitPoint(x, y)
+      const i = this.gizmo.axis || point ? -1 : this.hit(x, y)
+      if (i !== this.hover || point !== this.hoverPoint) {
         this.hover = i
-        this.canvas.style.cursor = i >= 0 ? 'pointer' : ''
+        this.hoverPoint = point
+        this.canvas.style.cursor = i >= 0 || point ? 'pointer' : ''
         this.stale = true
       }
       return
@@ -419,14 +491,17 @@ export class Viewport {
     if (!p.moved) {
       p.moved = true
       if (p.grab) {
-        ed.select(p.grab.kind === 'tip' ? p.grab.limb.end : p.grab.limb.middle)
+        ed.select(p.grab.kind === 'point' ? -1 : p.grab.kind === 'tip' ? p.grab.limb.end : p.grab.limb.middle)
         ed.setPlaying(false)
-        ed.beginDrag(p.grab.kind === 'tip' ? `Move ${p.grab.limb.label.toLowerCase()}` : 'Swing joint')
+        ed.beginDrag(p.grab.kind === 'point' ? `Move ${p.grab.name.replace('_', ' ')}` : p.grab.kind === 'tip' ? `Move ${p.grab.limb.label.toLowerCase()}` : 'Swing joint')
       }
     }
     if (p.grab?.kind === 'tip') {
       const hit = this.ray.ray.intersectPlane(p.grab.plane, new Vector3())
       if (hit) ed.moveTip(p.grab.limb, hit.add(p.grab.offset), p.grab.angle)
+    } else if (p.grab?.kind === 'point') {
+      const hit = this.ray.ray.intersectPlane(p.grab.plane, new Vector3())
+      if (hit) ed.pullPoint(p.grab.name, hit.add(p.grab.offset))
     } else if (p.grab) this.dragSwivel(p.grab.limb, x, y)
   }
   /** Finds the nearby swing angle that brings the knee or elbow closest to the pointer. */
@@ -563,6 +638,25 @@ export class Viewport {
       for (const p of pts) ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3)
       ctx.globalAlpha = 1
     }
+    if (ed.view.skeleton) {
+      const s = this.skeleton()
+      ctx.globalAlpha = 0.9
+      drawSkeleton(ctx, s, 5)
+      ctx.globalAlpha = 1
+      const at = this.hoverPoint && s.body[this.hoverPoint]
+      if (at) {
+        ctx.lineWidth = 2
+        ctx.strokeStyle = '#fff'
+        ctx.fillStyle = colorOf(POINTS.indexOf(this.hoverPoint!))
+        ctx.beginPath()
+        ctx.arc(at[0], at[1], 8, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+        this.drawLabel(ctx, at[0], at[1], this.hoverPoint!.replace('_', ' '))
+      }
+      // One skeleton at a time: the plain bones would only hide this one.
+      return
+    }
     if (!ed.view.bones) return
     const joints = this.joints()
     const byIndex = new Map(joints.map((j) => [j.i, j]))
@@ -617,18 +711,18 @@ export class Viewport {
     }
     ctx.globalAlpha = 1
     const h = byIndex.get(this.hover)
-    if (h) {
-      const text = h.tip?.label ?? ed.rig.nodes[h.i]!.label
-      ctx.font = '12px system-ui, sans-serif'
-      const w = ctx.measureText(text).width + 12
-      ctx.fillStyle = css('--panel')
-      ctx.beginPath()
-      ctx.roundRect(h.x + 14, h.y - 11, w, 22, 5)
-      ctx.fill()
-      ctx.fillStyle = css('--text')
-      ctx.textBaseline = 'middle'
-      ctx.fillText(text, h.x + 20, h.y + 0.5)
-    }
+    if (h) this.drawLabel(ctx, h.x, h.y, h.tip?.label ?? ed.rig.nodes[h.i]!.label)
+  }
+  private drawLabel(ctx: CanvasRenderingContext2D, x: number, y: number, text: string): void {
+    ctx.font = '12px system-ui, sans-serif'
+    const w = ctx.measureText(text).width + 12
+    ctx.fillStyle = css('--panel')
+    ctx.beginPath()
+    ctx.roundRect(x + 14, y - 11, w, 22, 5)
+    ctx.fill()
+    ctx.fillStyle = css('--text')
+    ctx.textBaseline = 'middle'
+    ctx.fillText(text, x + 20, y + 0.5)
   }
 }
 

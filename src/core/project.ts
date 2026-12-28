@@ -1,6 +1,6 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { BUILT_IN, type Prop } from './props'
-import { EASES, type Clip, type Ease, type Hold, type Pin, type Track } from './types'
+import { EASES, type Clip, type ClipPicture, type Ease, type Hold, type Pin, type Track } from './types'
 
 export interface ProjectState {
   readonly clips: readonly Clip[]
@@ -12,7 +12,8 @@ export interface ProjectState {
   readonly props: readonly Prop[]
 }
 
-/** Models of props, by the name their `source` uses. */
+/** Models of props and pictures to pose from, by the name their `source` uses. Names of pictures start with this. */
+export const PICTURE = 'picture:'
 export type PropFiles = ReadonlyMap<string, ArrayBuffer>
 
 /** The model the animation belongs to. `data` is missing for the built-in mannequin. */
@@ -25,7 +26,7 @@ const VERSION = 1
 
 /** One file with everything in it: the animation and the model. */
 export function packProject(state: ProjectState, model: ModelFile, files: PropFiles = new Map()): Uint8Array {
-  const used = new Set(state.props.map((p) => p.source))
+  const used = new Set([...state.props.map((p) => p.source), ...state.clips.flatMap((c) => c.pictures?.map((p) => p.source) ?? [])])
   const text = JSON.stringify({ format: 'neko-animation', version: VERSION, model: { name: model.name, builtIn: !model.data }, ...state })
   return zipSync({
     'project.json': [strToU8(text), { level: 6 }],
@@ -52,7 +53,7 @@ export function unpackProject(file: Uint8Array): { state: ProjectState; model: M
   const files = new Map(Object.entries(parts).flatMap(([name, d]) => (name.startsWith('props/') ? [[name.slice(6), d.slice().buffer] as const] : [])))
   const state = checkState(raw)
   return {
-    state: { ...state, props: state.props.filter((p) => p.source === BUILT_IN || files.has(p.source)) },
+    state: { ...state, clips: state.clips.map((c) => (c.pictures ? { ...c, pictures: c.pictures.filter((p) => files.has(p.source)) } : c)), props: state.props.filter((p) => p.source === BUILT_IN || files.has(p.source)) },
     files,
     model: { name: String(model?.name ?? 'model.glb'), ...(data ? { data: data.slice().buffer } : {}) },
   }
@@ -108,6 +109,17 @@ function checkClip(c: Record<string, unknown>, n: number): Clip {
     .filter((x) => x && typeof x.prop === 'string' && Number.isInteger(x.f) && (x.f as number) >= 0 && (x.f as number) <= length && (x.bone === null || typeof x.bone === 'string') && vec(x.at, 3) && vec(x.turn, 3))
     .map((x): Hold => ({ prop: x.prop as string, f: x.f as number, bone: x.bone as string | null, at: x.at as Hold['at'], turn: x.turn as Hold['turn'] }))
     .sort((a, b) => a.f - b.f)
+  const pictures = (Array.isArray(c.pictures) ? (c.pictures as Record<string, unknown>[]) : []).flatMap((p, i): ClipPicture[] => {
+    if (!p || typeof p.source !== 'string' || !Number.isInteger(p.f) || (p.f as number) < 0 || (p.f as number) > length || !(num(p.width, 0) > 0) || !(num(p.height, 0) > 0)) return []
+    const points = Object.entries((p.points ?? {}) as Record<string, unknown>).filter(([, v]) => vec(v, 2) || vec(v, 3)) as [string, number[]][]
+    const fit = p.fit as Record<string, unknown> | undefined
+    return [{
+      id: typeof p.id === 'string' ? p.id : `picture-${n}-${i}`, f: p.f as number, source: p.source, width: p.width as number, height: p.height as number, view: num(p.view, 0),
+      ...(Number.isFinite(p.facing) ? { facing: p.facing as number } : {}),
+      ...(points.length ? { points: Object.fromEntries(points) } : {}),
+      ...(fit && num(fit.scale, 0) > 0 ? { fit: { view: num(fit.view, 0), scale: fit.scale as number, x: num(fit.x, 0), y: num(fit.y, 0) } } : {}),
+    }]
+  })
   return {
     id: typeof c.id === 'string' ? c.id : `clip-${n}`,
     name: typeof c.name === 'string' ? c.name : `Animation ${n + 1}`,
@@ -117,5 +129,6 @@ function checkClip(c: Record<string, unknown>, n: number): Clip {
     tracks,
     pins,
     ...(holds.length ? { holds } : {}),
+    ...(pictures.length ? { pictures } : {}),
   }
 }

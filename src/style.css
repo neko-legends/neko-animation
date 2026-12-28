@@ -121,6 +121,39 @@ input[type='number']::-webkit-inner-spin-button { display: none; }
 .hand select { padding-inline: 4px; }
 .hand .left { color: var(--left); }
 .hand .right { color: var(--right); }
+
+.float { position: absolute; background: color-mix(in srgb, var(--panel) 94%, transparent); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; box-shadow: 0 8px 28px rgb(0 0 0 / 35%); max-height: calc(100% - 56px); overflow-y: auto; }
+.float header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.float header h2 { margin: 0; }
+.float header button { background: none; padding: 3px 6px; }
+.hand-panel { right: 10px; bottom: 10px; width: 404px; max-width: calc(100% - 20px); }
+/* Always two lines, so nothing moves away from under the pointer when the words change. */
+.hand-panel .hint, .picture-body .hint { min-height: 2.8em; }
+.picture-panel { left: 10px; top: 46px; width: 318px; max-width: calc(100% - 20px); }
+.picture-panel canvas { margin: 0 auto 6px; border-radius: 6px; touch-action: none; outline-offset: 2px; }
+.picture-panel .hint { margin-bottom: 8px; }
+.picture-panel > .row:last-child { margin-bottom: 0; }
+.picture-panel select { flex: 1.5; min-width: 0; }
+.hands { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; }
+.hand-head { align-items: center; }
+.hand-head strong { flex: 1; font-weight: 600; }
+.hand-head > button { flex: none; }
+.hand-head .left { color: var(--left); }
+.hand-head .right { color: var(--right); }
+.hands svg.left, .hands svg.right { display: block; width: 100%; touch-action: none; --own: var(--left); }
+.hands svg.right { --own: var(--right); }
+.palm, .skin { fill: color-mix(in srgb, var(--own) 24%, var(--panel)); }
+.skin { fill: none; stroke: color-mix(in srgb, var(--own) 34%, var(--panel)); }
+.edge { fill: none; stroke: var(--bg); }
+.palm { stroke: var(--bg); stroke-width: 1.5; }
+.edge, .skin { stroke-linecap: round; stroke-linejoin: round; }
+.joint { fill: var(--bg); stroke: var(--own); stroke-width: 1.5; cursor: ns-resize; }
+.tip { fill: var(--own); stroke: var(--bg); stroke-width: 2; cursor: grab; }
+.joint:hover, .tip:hover { fill: var(--text); }
+.tip:focus-visible { outline: none; stroke: var(--accent); stroke-width: 3; }
+.hands .morph { grid-template-columns: 44px minmax(0, 1fr); }
+.shapes { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.shapes button { min-height: 22px; padding: 1px 7px; }
 .morphs { margin-top: 6px; }
 .morph { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 6px; align-items: center; }
 .morph span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

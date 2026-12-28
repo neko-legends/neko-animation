@@ -193,7 +193,7 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
   const handSection = (): HTMLElement[] => {
     const sides = (['left', 'right'] as const).filter((s) => ed.rig.human.has(`${s}:index1`))
     if (!sides.length) return []
-    return [section('Hand shape', ...sides.map((side) => {
+    return [section('Hand shape', h('div', { class: 'row' }, button('Shape the fingers', 'Open both hands and pull each finger into shape (H)', () => ed.setView({ hands: true }))), ...sides.map((side) => {
       const pick = h('select', { 'aria-label': `${side} hand shape`, onchange: () => {
         const shape = HAND_SHAPES[pick.value]
         if (shape) ed.hand(side, shape)

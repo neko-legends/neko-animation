@@ -107,6 +107,20 @@ export function swivel(rig: Rig, limb: Limb, angle: number): void {
   setWorldRot(end, keep)
 }
 
+/** Swings the elbow or knee as near as it gets to a direction. */
+export function bendToward(rig: Rig, limb: Limb, toward: Vector3): void {
+  const angle = bendAngle(rig, limb, toward)
+  if (angle) swivel(rig, limb, angle)
+}
+export function bendAngle(rig: Rig, limb: Limb, toward: Vector3): number {
+  const [a, b, c] = [limb.upper, limb.middle, limb.end].map((i) => worldPos(rig.nodes[i]!.object)) as [Vector3, Vector3, Vector3]
+  const axis = c.sub(a).normalize()
+  const now = b.sub(a).projectOnPlane(axis)
+  const want = toward.clone().projectOnPlane(axis)
+  if (now.length() < 1e-6 * rig.height || want.length() < 1e-6 * toward.length()) return 0
+  return Math.atan2(new Vector3().crossVectors(now, want).dot(axis), now.dot(want))
+}
+
 export const limbTracks = (rig: Rig, limb: Limb): string[] => [limb.upper, limb.middle, limb.end].map((i) => trackId(rig.nodes[i]!.key, 'q'))
 
 /** Keys the rotation of a limb's three bones exactly as the model shows them now. */
