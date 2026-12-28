@@ -87,12 +87,12 @@ const moves = {
       { do: 'tween', frame: 5, ease: 'out' }, { do: 'tween', frame: 13, ease: 'in' }, { do: 'tween', frame: 16, ease: 'out' }, { do: 'tween', frame: 22, ease: 'smooth' }]
   }, pins: [['left-foot', 0], ['right-foot', 0, 11], ['right-foot', 18, 28], ['right-foot', 42]] },
   Backflip: { length: 48, loop: false, steps: () => {
-    const crouch = change(READY, { hips: [0, 0.56, -0.02], waist: { pitch: 22 }, chest: { pitch: 16 }, head: { pitch: -14 }, leftHand: { at: [0.38, 0.66, -0.36] }, rightHand: { at: [-0.44, 0.74, -0.32], blade: [-0.4, 0.05, -1], edge: [0, -1, 0] } })
+    const crouch = change(READY, { hips: [0, 0.56, -0.02], waist: { pitch: 22 }, chest: { pitch: 16 }, head: { pitch: -14 }, leftHand: { at: [0.38, 0.66, -0.36] }, rightHand: { at: [-0.44, 0.74, -0.32], blade: [-0.4, 0.05, -1], edge: [-0.2, 1, 0] } })
     const launch = { hips: [0, 0.99, -0.02], waist: { pitch: -6 }, chest: { pitch: -8 }, head: { pitch: -12 }, leftFoot: { at: [0.12, 0.17, 0], pitch: 40 }, rightFoot: { at: [-0.13, 0.15, -0.06], pitch: 40 },
       leftHand: { at: [0.3, 1.72, 0.12], bend: [1, 0, -0.2] }, rightHand: { at: [-0.34, 1.68, 0.1], blade: [-0.35, 0.9, 0.25], edge: [0, -0.2, 1], bend: [-1, 0, -0.2] } }
     const tuck = { hips: [0, 0.98, 0], turn: { pitch: 4 }, waist: { pitch: 26 }, chest: { pitch: 22 }, head: { pitch: 26 }, leftFoot: { at: [0.12, 0.66, 0.14], pitch: 45 }, rightFoot: { at: [-0.12, 0.62, 0.1], pitch: 45 },
       leftHand: { at: [0.25, 0.8, 0.42] }, rightHand: { at: [-0.5, 1.02, 0.16], blade: [-1, 0.1, -0.25], edge: [0, -1, 0] } }
-    const land = change(READY, { hips: [0, 0.48, -0.04], waist: { pitch: 28 }, chest: { pitch: 18 }, head: { pitch: -24 }, leftHand: { at: [0.3, 0.42, 0.42], point: [0, -0.4, 1], palm: [0, -1, -0.4] }, rightHand: { at: [-0.52, 0.92, -0.26], blade: [-0.75, 0.5, -0.5], edge: [0, -0.8, -0.5], bend: [-0.8, 0.2, -0.5] } })
+    const land = change(READY, { hips: [0, 0.48, -0.04], waist: { pitch: 28 }, chest: { pitch: 18 }, head: { pitch: -24 }, leftHand: { at: [0.3, 0.42, 0.42], point: [0, -0.4, 1], palm: [0, -1, -0.4] }, rightHand: { at: [-0.52, 0.92, -0.26], blade: [-0.75, 0.5, -0.5], edge: [0, 0.8, 0.5], bend: [-0.8, 0.2, -0.5] } })
     return [...pose(0, READY), ...pose(8, crouch), ...pose(12, launch), ...pose(20, tuck), ...pose(30, land), ...pose(35, change(land, { hips: [0, 0.5, -0.03] })), { do: 'pose', action: 'copy', frame: 0, to: [48] },
       { do: 'tween', frame: 10, ease: 'in' }, { do: 'spin', kind: 'backflip', from: 12, to: 30, hop: 0.75, softness: 0.25, travel: [0, 0, -1.1] }]
   }, pins: [['left-foot', 30], ['right-foot', 30], ['left-foot', 0, 11], ['right-foot', 0, 11]] },
@@ -143,7 +143,7 @@ function gait({ length, step, height, bob, lift, lean, sway, arm, hand }) {
   return [...out, { do: 'pose', action: 'copy', frame: 0, to: [length] }]
 }
 
-/** Running on the spot. One round of a foot, from landing to landing: [part of the round, height, forward, tilt]. */
+/** A ninja's run, on the spot: low, a forearm before the face, the sword trailing. One round of a foot, from landing to landing: [part of the round, height, forward, tilt]. */
 function run(length) {
   const OFF = 0.32 // the foot leaves the ground here; both feet are in the air until the other lands at 0.5
   const [LAND, PUSH] = [0.21, -0.4]
@@ -172,19 +172,21 @@ function run(length) {
     const [y, z, pitch] = [1, 2, 3].map((c) => (2 * t ** 3 - 3 * t ** 2 + 1) * a[c] + (t ** 3 - 2 * t ** 2 + t) * d * slope(i, c) + (3 * t ** 2 - 2 * t ** 3) * b[c] + (t ** 3 - t ** 2) * d * slope(i + 1, c))
     return { at: [side * 0.06, y, z], pitch }
   }
-  /** Through three places: s is -1 behind, 0 beside the body, 1 in front. */
-  const swing = (s, back, middle, front) => middle.map((m, c) => m + (s * (front[c] - back[c])) / 2 + s * s * ((front[c] + back[c]) / 2 - m))
   const out = []
   for (let f = 0; f < length; f++) {
     const u = f / length
-    const s = Math.cos(2 * Math.PI * (u + 0.1)) // 1: left leg in front, so left arm behind
+    const s = Math.cos(2 * Math.PI * (u + 0.1)) // 1: left leg in front
+    const bounce = (late) => Math.cos(4 * Math.PI * (u - 0.14 - late))
     out.push(...pose(f, {
       // Lowest over the standing foot, highest between two steps.
-      hips: [0.012 * Math.sin(2 * Math.PI * (u + 0.07)), 0.868 - 0.034 * Math.cos(4 * Math.PI * (u - 0.14)), 0],
-      turn: { pitch: 9, yaw: -10 * s }, waist: { pitch: 5, yaw: 8 * s }, chest: { pitch: 5, yaw: 17 * s }, head: { pitch: -13, yaw: -13 * s },
+      hips: [0.012 * Math.sin(2 * Math.PI * (u + 0.07)), 0.835 - 0.03 * bounce(0), -0.06],
+      // Bent far forward, eyes ahead. The shoulders stay quiet, only the hips work.
+      turn: { pitch: 24, yaw: -9 * s }, waist: { pitch: 17, yaw: 6 * s }, chest: { pitch: 15 - 2 * bounce(0.04), yaw: 7 * s - 6 }, head: { pitch: -38, yaw: -4 * s + 6 },
       leftFoot: foot(u, 1), rightFoot: foot(u + 0.5, -1),
-      leftHand: { at: swing(-s, [0.29, 1.04, -0.17], [0.27, 1.0, 0.17], [0.1, 1.3, 0.47]), shape: 'Fist', bend: [0.45, -0.5, -1] },
-      rightHand: { at: swing(s, [-0.32, 1.02, -0.17], [-0.31, 0.98, 0.1], [-0.2, 1.17, 0.36]), blade: [-0.32, 0.12 - 0.12 * s, -1], edge: [0, -1, -0.1], bend: [-0.6, -0.4, -1] },
+      // One forearm guards the forehead.
+      leftHand: { at: [0.03 + 0.01 * s, 1.315 - 0.022 * bounce(0.05), 0.6], shape: 'Relaxed', point: [-1, 0.12, 0.05], palm: [0.1, -0.35, -1], bend: [1, -0.1, 0.35] },
+      // The sword arm hangs loose behind and follows a little late.
+      rightHand: { at: [-0.42 - 0.02 * s, 0.975 - 0.035 * bounce(0.1), -0.2 + 0.03 * s], blade: [-0.6 - 0.05 * s, -0.16 + 0.07 * bounce(0.16), -0.7], edge: [-0.1, -0.6, -0.79], bend: [-0.45, 0.7, -0.3] },
     }))
   }
   return [...out, { do: 'pose', action: 'copy', frame: 0, to: [length] }]
