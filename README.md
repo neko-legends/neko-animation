@@ -8,11 +8,21 @@ Animate any rigged 3D model in your browser or as a desktop app: a timeline, IK 
 
 The same ninja in our own Three.js scenes. Click a picture to watch on X.
 
-| [![Ninja on Roof](assets/video-roof.jpg)](https://x.com/softpoo/status/2136732801563009281) | [![Animation, timing and polish lessons](assets/video-dojo.jpg)](https://x.com/softpoo/status/2137116433578656116) |
-| --- | --- |
-| **[Ninja on Roof](https://x.com/softpoo/status/2136732801563009281)**: the showcase, then how it was made step by step | **[Animation, timing and polish lessons](https://x.com/softpoo/status/2137116433578656116)**: a fight cut to music |
+| [![Ninja on Roof](assets/video-roof.jpg)](https://x.com/softpoo/status/2136732801563009281) | [![Animation, timing and polish lessons](assets/video-dojo.jpg)](https://x.com/softpoo/status/2137116433578656116) | [![Ninja parkour](assets/video-parkour.jpg)](https://x.com/softpoo/status/2137716445484326929) |
+| --- | --- | --- |
+| **[Ninja on Roof](https://x.com/softpoo/status/2136732801563009281)**: the showcase, then how it was made step by step | **[Animation, timing and polish lessons](https://x.com/softpoo/status/2137116433578656116)**: a fight cut to music | **[Ninja parkour](https://x.com/softpoo/status/2137716445484326929)**: twelve moves in one flow |
 
-Her long hair, the scenes and the fight moves in these videos are not part of this repository. The ninja, her sword and seven animations are, see [Free ninja and sword](#free-ninja-and-sword).
+In the parkour video her running is [Stride by jakey](https://patch.gg/jakey/stride) (MIT), an open source Three.js character controller that can also vault and climb.
+
+Her long hair, the scenes, and the fight and parkour moves in these videos are not part of this repository. The ninja, her sword and seven animations are, see [Free ninja and sword](#free-ninja-and-sword).
+
+### Fixing a pose with a grid
+
+![The drawing, her crouch before and her crouch now, under the same blue grid](assets/pose-grid.jpg)
+
+The drawing, before, and now. Under the same grid you can see that her bent thigh was only about half as deep as in the drawing. Her bones and skin weights were fine: a cloth correction in our scene, which is not part of this app, shrank the trousers when the knee bent. With that fixed and the knee moved, the thigh fills the same squares as the drawing.
+
+If a bent arm or leg looks wrong on your character, compare it with a picture this way before you change the rig.
 
 ## What it does
 
