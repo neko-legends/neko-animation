@@ -2,6 +2,8 @@ import { AnimationClip, NumberKeyframeTrack, QuaternionKeyframeTrack, VectorKeyf
 import { applyPose, resetPose } from './pose'
 import type { Movers } from './props'
 import type { Limb, Rig } from './rig'
+import type { Spring } from './springs'
+import { swing, type Clamp } from './swing'
 import type { BakedAnimation, BakedChannel } from './glb'
 import { newId, trackId, type Channel, type Clip, type Track } from './types'
 
@@ -11,21 +13,26 @@ interface Baked {
   readonly weights: readonly { readonly mesh: Mesh; readonly values: Float32Array }[]
 }
 
-/** The finished motion, one pose per frame, with pins already worked in. */
-export function bake(rig: Rig, clip: Clip, limbs: readonly Limb[] = rig.limbs, movers?: Movers): Baked {
+/** What goes into a finished motion besides the keys and pins. */
+export interface Extra { readonly springs?: readonly Spring[] | undefined; readonly clamp?: Clamp | undefined }
+
+/** The finished motion, one pose per frame, with springs and pins already worked in. */
+export function bake(rig: Rig, clip: Clip, limbs: readonly Limb[] = rig.limbs, movers?: Movers, { springs = [], clamp }: Extra = {}): Baked {
+  const motion = swing(rig, clip, springs, limbs, clamp)
+  const swings = new Set(motion?.pieces.map((p) => `${p.node}${p.spring.kind === 'turn' ? 'q' : 'p'}`))
   const frames = clip.length + 1
   const times = Float32Array.from({ length: frames }, (_, f) => f / clip.fps)
   const pinned = new Set(limbs.filter((l) => clip.pins.some((p) => p.limb === l.id)).flatMap((l) => [l.upper, l.middle, l.end]))
   const nodes = rig.nodes.flatMap((n, i) =>
     (['p', 'q', 's'] as const)
-      .filter((c) => clip.tracks[trackId(n.key, c)] || (c === 'q' && pinned.has(i)))
+      .filter((c) => clip.tracks[trackId(n.key, c)] || (c === 'q' && pinned.has(i)) || swings.has(`${i}${c}`))
       .map((channel) => ({ object: n.object, channel, values: new Float32Array(frames * (channel === 'q' ? 4 : 3)) })),
   )
   for (const object of movers?.objects ?? []) for (const channel of ['p', 'q', 's'] as const) nodes.push({ object, channel, values: new Float32Array(frames * (channel === 'q' ? 4 : 3)) })
   const meshes = new Set(rig.morphs.filter((m) => clip.tracks[trackId(m.name, 'w')]).flatMap((m) => m.places.map((p) => p.mesh)))
   const weights = [...meshes].map((mesh) => ({ mesh, values: new Float32Array(frames * mesh.morphTargetInfluences!.length) }))
   for (let f = 0; f < frames; f++) {
-    applyPose(rig, clip, f, { limbs })
+    applyPose(rig, clip, f, { limbs, springs: motion })
     movers?.show(clip, f)
     for (const n of nodes) {
       const o = n.object
@@ -47,8 +54,8 @@ export function bake(rig: Rig, clip: Clip, limbs: readonly Limb[] = rig.limbs, m
 const PATHS = { p: 'translation', q: 'rotation', s: 'scale' } as const
 
 /** For writing back into the model's own file. `nodeOf` gives each object's node number there. */
-export function bakeForFile(rig: Rig, clip: Clip, limbs: readonly Limb[], nodeOf: (o: Object3D) => number | undefined, movers?: Movers): BakedAnimation {
-  const b = bake(rig, clip, limbs, movers)
+export function bakeForFile(rig: Rig, clip: Clip, limbs: readonly Limb[], nodeOf: (o: Object3D) => number | undefined, movers?: Movers, extra?: Extra): BakedAnimation {
+  const b = bake(rig, clip, limbs, movers, extra)
   const channels: BakedChannel[] = []
   for (const n of b.nodes) {
     const node = nodeOf(n.object)
@@ -65,8 +72,8 @@ export function bakeForFile(rig: Rig, clip: Clip, limbs: readonly Limb[], nodeOf
   return { name: clip.name, times: b.times, channels }
 }
 
-export function bakeForThree(rig: Rig, clip: Clip, limbs: readonly Limb[], movers?: Movers): AnimationClip {
-  const b = bake(rig, clip, limbs, movers)
+export function bakeForThree(rig: Rig, clip: Clip, limbs: readonly Limb[], movers?: Movers, extra?: Extra): AnimationClip {
+  const b = bake(rig, clip, limbs, movers, extra)
   const tracks: KeyframeTrack[] = b.nodes.map((n) =>
     n.channel === 'q'
       ? new QuaternionKeyframeTrack(`${n.object.uuid}.quaternion`, b.times, n.values)

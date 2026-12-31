@@ -3,6 +3,7 @@ import { sampleTrack } from './curve'
 import { pinAt, pinWeight, writeKey } from './clip'
 import { setWorldRot, solveTwoBone, turnInWorld, worldPos, worldRot } from './ik'
 import type { Limb, Rig } from './rig'
+import { applyPiece, type Motion, type Piece } from './springs'
 import { parseTrackId, trackId, type Channel, type Clip, type Pin } from './types'
 
 /** Changes shown on the model but not keyed yet (auto-key off). */
@@ -32,10 +33,14 @@ export interface PoseOptions {
   /** Extra limbs beyond the rig's own hands and feet. */
   readonly limbs?: readonly Limb[]
   readonly ignorePins?: boolean
+  /** Springs, as `swing` worked them out for this clip. Without it only the keys count. */
+  readonly springs?: Motion | undefined
+  /** Called for each part right after it swings, before any pin. */
+  readonly onSwing?: (piece: Piece) => void
 }
 
 /**
- * Poses the model as the clip looks at a frame: keyed values first, then the pins on top.
+ * Poses the model as the clip looks at a frame: keyed values first, then the springs, then the pins on top.
  * Returns the limbs whose pin is out of reach.
  */
 export function applyPose(rig: Rig, clip: Clip, frame: number, options: PoseOptions = {}): string[] {
@@ -57,15 +62,32 @@ export function applyPose(rig: Rig, clip: Clip, frame: number, options: PoseOpti
   for (const [id, track] of Object.entries(clip.tracks)) if (track.length) set(id, sampleTrack(track, frame, parseTrackId(id).channel === 'q', loop))
   if (options.pending) for (const [id, v] of options.pending) set(id, v)
   rig.root.updateMatrixWorld(true)
-  if (options.ignorePins || !clip.pins.length) return []
-
   const missed: string[] = []
-  for (const limb of options.limbs ?? rig.limbs) {
+  const hold = (limb: Limb): void => {
     const held = holdOf(clip, limb.id, frame)
     if (held && !holdLimb(rig, limb, held.pin, held.weight)) missed.push(limb.id)
   }
+  const limbs = options.ignorePins || !clip.pins.length ? [] : (options.limbs ?? rig.limbs)
+  if (!options.springs) {
+    limbs.forEach(hold)
+    return missed
+  }
+  // What hangs from a pinned hand or foot follows it, so it swings after the pin. Everything else before.
+  const pinned = limbs.filter((l) => clip.pins.some((p) => p.limb === l.id)).sort((a, b) => rig.nodes[a.upper]!.depth - rig.nodes[b.upper]!.depth)
+  let todo = options.springs.pieces
+  for (let k = 0; k <= pinned.length; k++) {
+    const later: Piece[] = []
+    for (const p of todo) {
+      if (pinned.slice(k).some((l) => hangsFrom(p, l))) { later.push(p); continue }
+      applyPiece(rig, p, frame)
+      options.onSwing?.(p)
+    }
+    todo = later
+    if (pinned[k]) hold(pinned[k]!)
+  }
   return missed
 }
+const hangsFrom = (p: Piece, l: Limb): boolean => p.above.has(l.upper) && p.node !== l.middle && p.node !== l.end
 
 /** The pin with the strongest hold on a limb at a frame. */
 function holdOf(clip: Clip, limb: string, frame: number): { pin: Pin; weight: number } | undefined {

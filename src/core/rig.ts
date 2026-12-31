@@ -41,6 +41,10 @@ export interface Rig {
   readonly byKey: ReadonlyMap<string, number>
   readonly byObject: ReadonlyMap<Object3D, number>
   readonly meshes: readonly SkinnedMesh[]
+  /** Everything else that can be seen: parts of a machine, or a hard piece that rides on a bone. */
+  readonly solids: readonly Mesh[]
+  /** Made of separate parts, without bones. */
+  readonly machine: boolean
   readonly morphs: readonly MorphTarget[]
   readonly human: ReadonlyMap<HumanSlot, number>
   readonly limbs: readonly Limb[]
@@ -85,8 +89,13 @@ export function keepTopMotion(top: Object3D, clips: readonly AnimationClip[]): O
   return scene.add(top)
 }
 
-export function buildRig(root: Object3D, clips: readonly AnimationClip[] = [], known?: KnownBones): Rig {
+/**
+ * A model without bones is a machine: each of its objects is a part. `isPart` says which objects those
+ * are, because a mesh with several materials is loaded as a group of meshes and is still one part.
+ */
+export function buildRig(root: Object3D, clips: readonly AnimationClip[] = [], known?: KnownBones, isPart: (o: Object3D) => boolean = (o) => o !== root): Rig {
   root.updateMatrixWorld(true)
+  const solids: Mesh[] = []
   const wanted = new Set<Object3D>()
   const meshes: SkinnedMesh[] = []
   const all: Object3D[] = []
@@ -96,13 +105,16 @@ export function buildRig(root: Object3D, clips: readonly AnimationClip[] = [], k
     if ((o as SkinnedMesh).isSkinnedMesh) {
       meshes.push(o as SkinnedMesh)
       for (const b of (o as SkinnedMesh).skeleton.bones) wanted.add(b)
-    }
+    } else if ((o as Mesh).isMesh) solids.push(o as Mesh)
   })
+  const machine = !wanted.size && solids.length > 0
+  // Empties that carry nothing cannot be seen or clicked, so they are left alone.
+  if (machine) for (const m of solids) for (let o: Object3D | null = m; o; o = o === root ? null : o.parent) if (isPart(o)) wanted.add(o)
   // Some files also animate plain nodes above the skeleton, so those become editable too.
   const animated = new Set(clips.flatMap((c) => c.tracks.map((t) => t.name.slice(0, t.name.lastIndexOf('.')))))
-  for (const o of all) if (o !== root && (animated.has(o.name) || animated.has(o.uuid)) && !(o as Mesh).isMesh) wanted.add(o)
+  for (const o of all) if (o !== root && (animated.has(o.name) || animated.has(o.uuid)) && (!(o as Mesh).isMesh || machine)) wanted.add(o)
 
-  if (!wanted.size) throw new Error('This model has no skeleton. Neko Animation needs a rigged model (one with bones).')
+  if (!wanted.size) throw new Error('There is nothing to animate in this file: no bones, and no parts.')
 
   const nodes: RigNode[] = []
   const byObject = new Map<Object3D, number>()
@@ -150,6 +162,7 @@ export function buildRig(root: Object3D, clips: readonly AnimationClip[] = [], k
     m.computeBoundingBox()
     if (m.boundingBox) meshBox.union(m.boundingBox.clone().applyMatrix4(m.matrixWorld))
   }
+  if (machine) for (const m of solids) meshBox.expandByObject(m)
   const size = (meshBox.isEmpty() ? box : meshBox).getSize(new Vector3())
   const height = Math.max(size.x, size.y, size.z, 1e-3)
 
@@ -165,7 +178,7 @@ export function buildRig(root: Object3D, clips: readonly AnimationClip[] = [], k
   }
 
   return {
-    root, nodes, byKey, byObject, meshes, morphs: findMorphs(all), human, limbs,
+    root, nodes, byKey, byObject, meshes, solids, machine, morphs: findMorphs(all), human, limbs,
     mirror: mapMirror(nodes, human), leftward, forward, height,
   }
 }

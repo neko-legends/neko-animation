@@ -117,13 +117,14 @@ export function setKey(track: Track | undefined, f: number, v: readonly number[]
 
 /**
  * Drops keys the curve does not need. Every original key stays within `tolerance` of the
- * new curve, so a dense imported animation becomes one you can edit by hand.
+ * new curve, so a dense imported animation becomes one you can edit by hand. Give `loopLength` for
+ * a looping clip, where the curve also runs through the seam.
  */
-export function reduceTrack(track: Track, quat: boolean, tolerance: number): Track {
+export function reduceTrack(track: Track, quat: boolean, tolerance: number, loopLength?: number): Track {
   if (track.length < 3) return track
   const keep = new Set([0, track.length - 1])
   const error = (kept: Track, key: Key): number => {
-    const v = sampleTrack(kept, key.f, quat)
+    const v = sampleTrack(kept, key.f, quat, loopLength)
     if (quat) return 2 * Math.acos(Math.min(1, Math.abs(dot4(v, key.v))))
     return Math.hypot(...v.map((x, k) => x - key.v[k]!))
   }
@@ -134,8 +135,9 @@ export function reduceTrack(track: Track, quat: boolean, tolerance: number): Tra
     for (let k = 1; k < keys.length - 1; ) {
       const fewer = [...keys.slice(0, k), ...keys.slice(k + 1)]
       // A key shapes the curve up to two keys away on each side.
-      const from = at[Math.max(0, k - 2)]!
-      const to = at[Math.min(at.length - 1, k + 2)]!
+      const seam = loopLength !== undefined && (k <= 2 || k >= at.length - 3)
+      const from = seam ? 0 : at[Math.max(0, k - 2)]!
+      const to = at[seam ? at.length - 1 : Math.min(at.length - 1, k + 2)]!
       let fits = true
       for (let i = from; i <= to && fits; i++) fits = error(fewer, track[i]!) <= tolerance
       if (fits) {

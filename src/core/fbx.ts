@@ -2,7 +2,7 @@ import {
   Color, Euler, Matrix3, Matrix4, Quaternion, Vector2, Vector3,
   type Bone, type BufferAttribute, type BufferGeometry, type InterleavedBufferAttribute, type Material, type Mesh, type Object3D, type SkinnedMesh, type Texture,
 } from 'three'
-import { bake } from './bake'
+import { bake, type Extra } from './bake'
 import { C, CREATION_TIME, D, doubles, FBX_VERSION, FILE_ID, floats, I, ints, L, longs, named, node, R, S, writeFbxFile, type FbxNode, type FbxValue } from './fbx-file'
 import { resetPose } from './pose'
 import type { Movers } from './props'
@@ -11,7 +11,7 @@ import type { Clip } from './types'
 
 export interface FbxImage { readonly data: Uint8Array; readonly ext: 'png' | 'jpg' }
 
-export interface FbxOptions {
+export interface FbxOptions extends Extra {
   readonly limbs?: readonly Limb[]
   /** Leave out to write the skeleton and its animation only. */
   readonly mesh?: { readonly image?: (t: Texture) => Promise<FbxImage | undefined> }
@@ -47,7 +47,7 @@ export async function exportFbx(rig: Rig, clips: readonly Clip[], options: FbxOp
   const limbs = options.limbs ?? rig.limbs
   // FBX is measured in centimetres; readers disagree on how to treat any other unit.
   const unit = options.unit ?? 100
-  const baked = clips.map((c) => ({ clip: c, motion: bake(rig, c, limbs, options.movers) }))
+  const baked = clips.map((c) => ({ clip: c, motion: bake(rig, c, limbs, options.movers, options) }))
   // Baking ends in the resting pose. Everything below that reads the pose happens before the first pause.
   resetPose(rig)
   rig.root.updateMatrixWorld(true)

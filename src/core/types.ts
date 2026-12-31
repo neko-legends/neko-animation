@@ -68,6 +68,8 @@ export interface Clip {
   /** Changes of hands for props, in order of time. Before the first one a prop is where it usually hangs. */
   readonly holds?: readonly Hold[]
   readonly pictures?: readonly ClipPicture[]
+  /** Springs of the character that rest in this animation, because its motion swings by itself already. */
+  readonly springsOff?: readonly string[]
 }
 
 export const trackId = (node: string, channel: Channel): string => `${node}|${channel}`

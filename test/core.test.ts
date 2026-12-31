@@ -271,8 +271,8 @@ describe('rig detection', () => {
     expect(customLimb(rig, node('Tail3'))).toMatchObject({ upper: node('Tail1'), middle: node('Tail2') })
     expect(customLimb(rig, node('Hips'))).toBeUndefined()
   })
-  it('refuses a model without bones, in plain words', () => {
-    expect(() => buildRig(new Group().add(new Mesh()))).toThrow(/no skeleton/)
+  it('refuses a file with nothing to animate, in plain words', () => {
+    expect(() => buildRig(new Group().add(new Group()))).toThrow(/nothing to animate/)
   })
 })
 

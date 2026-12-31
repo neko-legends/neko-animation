@@ -78,8 +78,28 @@ const worldQ = new Quaternion()
 export const worldPos = (o: Object3D): Vector3 => new Vector3().setFromMatrixPosition(o.matrixWorld)
 export const worldRot = (o: Object3D): Quaternion => o.getWorldQuaternion(new Quaternion())
 
+const [side0, side1, side2] = [new Vector3(), new Vector3(), new Vector3()]
+
+/** A turn of the scene, as the same turn seen from inside a part. Also right for parts that are mirrored. */
+export function turnInside(m: Matrix4, turn: Quaternion): Quaternion {
+  const flip = m.determinant() < 0 ? -1 : 1
+  side0.setFromMatrixColumn(m, 0).normalize()
+  side1.setFromMatrixColumn(m, 1).normalize()
+  side2.setFromMatrixColumn(m, 2).normalize()
+  const v = new Vector3(turn.x, turn.y, turn.z)
+  return new Quaternion(v.dot(side0) * flip, v.dot(side1) * flip, v.dot(side2) * flip, turn.w).normalize()
+}
+
 /** Sets a node's rotation so that it faces `q` in the world. Its parent must be up to date. */
 export function setWorldRot(o: Object3D, q: Quaternion): void {
+  if (o.parent && o.parent.matrixWorld.determinant() < 0) {
+    // Inside a mirrored part a turn goes the other way round.
+    o.updateMatrixWorld(true)
+    o.getWorldQuaternion(parentQ)
+    o.quaternion.premultiply(turnInside(o.parent.matrixWorld, q.clone().multiply(parentQ.invert()))).normalize()
+    o.updateMatrixWorld(true)
+    return
+  }
   if (o.parent) o.parent.getWorldQuaternion(parentQ)
   else parentQ.identity()
   o.quaternion.copy(parentQ.invert().multiply(q)).normalize()
