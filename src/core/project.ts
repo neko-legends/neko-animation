@@ -1,5 +1,6 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { BUILT_IN, type Prop } from './props'
+import { checkSpring, type Spring } from './springs'
 import { EASES, type Clip, type ClipPicture, type Ease, type Hold, type Pin, type Track } from './types'
 
 export interface ProjectState {
@@ -10,13 +11,15 @@ export interface ProjectState {
   /** Bones turned into extra IK limbs. */
   readonly customTips: readonly string[]
   readonly props: readonly Prop[]
+  /** Older projects have none. */
+  readonly springs?: readonly Spring[]
 }
 
 /** Models of props and pictures to pose from, by the name their `source` uses. Names of pictures start with this. */
 export const PICTURE = 'picture:'
 export type PropFiles = ReadonlyMap<string, ArrayBuffer>
 
-/** The model the animation belongs to. `data` is missing for the built-in mannequin. */
+/** The model the animation belongs to. `data` is missing for the characters built into the app; the name says which. */
 export interface ModelFile {
   readonly name: string
   readonly data?: ArrayBuffer
@@ -76,6 +79,7 @@ export function checkState(raw: Record<string, unknown>): ProjectState {
       if (!p || typeof p.bone !== 'string' || typeof p.source !== 'string' || !vec(p.at, 3) || !vec(p.turn, 3)) return []
       return [{ id: typeof p.id === 'string' ? p.id : `prop-${i}`, name: String(p.name ?? 'Prop'), bone: p.bone, source: p.source, at: p.at as Prop['at'], turn: p.turn as Prop['turn'], size: Math.max(1e-4, num(p.size, 1)) }]
     }),
+    ...(Array.isArray(raw.springs) ? { springs: (raw.springs as unknown[]).flatMap((x) => checkSpring(x) ?? []) } : {}),
   }
 }
 
@@ -130,5 +134,6 @@ function checkClip(c: Record<string, unknown>, n: number): Clip {
     pins,
     ...(holds.length ? { holds } : {}),
     ...(pictures.length ? { pictures } : {}),
+    ...(Array.isArray(c.springsOff) && c.springsOff.length ? { springsOff: c.springsOff.filter((x): x is string => typeof x === 'string') } : {}),
   }
 }

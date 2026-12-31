@@ -51,7 +51,7 @@ async function openFile(file: File): Promise<void> {
   try {
     await openData(file.name, await file.arrayBuffer())
     const n = ed.limbs.length
-    toast(`${file.name}: ${ed.rig.nodes.length} bones, ${n === 4 ? 'both hands and both feet found' : n ? `${n} hands and feet found` : 'no hands or feet found by name'}.`)
+    toast(ed.rig.machine ? `${file.name}: a machine of ${ed.rig.nodes.length} ${ed.rig.nodes.length === 1 ? 'part' : 'parts'}. Click a part to turn, move or spring it.` : `${file.name}: ${ed.rig.nodes.length} bones, ${n === 4 ? 'both hands and both feet found' : n ? `${n} hands and feet found` : 'no hands or feet found by name'}.`)
   } catch (e) {
     say(e)
   } finally {
@@ -106,12 +106,11 @@ async function dropped(files: readonly File[]): Promise<void> {
   document.body.classList.add('busy')
   try {
     const data = await file.arrayBuffer()
-    const model = await loadModel({ name: file.name, data }, view.renderer).catch((e: unknown) => {
-      if (/no skeleton/.test(String(e))) return undefined
-      throw e
-    })
+    const model = await loadModel({ name: file.name, data }, view.renderer)
     const open = (): void => void openFile(file)
-    if (!model) choose(file.name, 'This model has no skeleton, so it cannot be animated, but your character can hold it.', [['Put it in the right hand', () => void ed.addProp(ed.rig.human.get('right:hand') ?? 0, { name: file.name, data }, view.renderer).catch(say)]])
+    const hand = ed.rig.human.get('right:hand') ?? Math.max(0, ed.selected)
+    const n = model.rig.nodes.length
+    if (model.rig.machine) choose(file.name, `This model has no bones. ${n === 1 ? 'It is one part.' : `It is made of ${n} parts, and each can move.`}`, [['Open it as a machine', open], [ed.rig.human.has('right:hand') ? 'Put it in the right hand' : `Hang it on ${ed.rig.nodes[hand]!.label}`, () => void ed.addProp(hand, { name: file.name, data }, view.renderer).catch(say)]])
     else if (!model.clips.some((c) => c.duration > 0)) open()
     else if (!model.rig.root.getObjectByProperty('isMesh', true)) await importFiles(files)
     else choose(file.name, 'This file has a character and an animation in it.', [[`Add the animation to ${baseName()}`, () => void importFiles(files)], ['Open the character', open]])
@@ -126,15 +125,18 @@ function saveProject(): void {
   ed.markSaved()
 }
 async function exportModel(all: boolean): Promise<void> {
-  const format = $<HTMLSelectElement>('format').value as ExportFormat
+  const chosen = $<HTMLSelectElement>('format').value
+  const live = chosen === 'glb-live'
+  if (live && !ed.springs.length) return toast('There is no spring to leave to the game. Add one, or choose GLB / VRM.', true)
+  const format = (live ? 'glb' : chosen) as ExportFormat
   document.body.classList.add('busy')
   // Let the button and cursor redraw first: a big model takes a few seconds.
   await new Promise((done) => setTimeout(done, 30))
   try {
-    const { data, ext, skippedPictures } = await ed.exportModel(all, format)
+    const { data, ext, skippedPictures } = await ed.exportModel(all, format, live)
     download(data, `${baseName()}-${all ? (format === 'fbx-motion' ? 'animations' : 'animated') : ed.clip.name.replace(/[^\w-]+/g, '-').toLowerCase()}.${ext}`)
     const what = all && ed.clips.length > 1 ? `${ed.clips.length} animations` : 'the animation'
-    toast(`Exported ${what} ${format === 'fbx-motion' ? 'with the skeleton only' : 'with the model'} as .${ext}${skippedPictures ? `. ${skippedPictures} pictures could not be included` : ''}`)
+    toast(`Exported ${what} ${format === 'fbx-motion' ? 'with the skeleton only' : 'with the model'} as .${ext}${live ? ', with the springs left to the game' : ''}${skippedPictures ? `. ${skippedPictures} pictures could not be included` : ''}`)
   } catch (e) {
     say(e)
   } finally {
@@ -159,13 +161,13 @@ function topBar(): void {
   const b = (label: string, title: string, fn: () => void, cls = ''): HTMLButtonElement => h('button', { type: 'button', title, class: cls, onclick: fn }, label)
   const undo = h('button', { type: 'button', onclick: () => ed.undo() }, icon('undo'))
   const redo = h('button', { type: 'button', onclick: () => ed.redo() }, icon('redo'))
-  const format = h('select', { id: 'format', 'aria-label': 'Export as', title: 'What kind of file to export', onchange: () => localStorage.setItem('export-format', format.value) },
-    ...([['glb', 'GLB / VRM'], ['fbx', 'FBX'], ['fbx-motion', 'FBX, animation only']] as const).map(([v, t]) => h('option', { value: v }, t)))
+  const format = h('select', { id: 'format', 'aria-label': 'Export as', title: 'What kind of file to export. Springs are worked into the motion, except in “GLB, live springs”: that leaves them out and writes their settings into the parts, for a game that swings them itself.', onchange: () => localStorage.setItem('export-format', format.value) },
+    ...([['glb', 'GLB / VRM'], ['glb-live', 'GLB, live springs'], ['fbx', 'FBX'], ['fbx-motion', 'FBX, animation only']] as const).map(([v, t]) => h('option', { value: v }, t)))
   const last = localStorage.getItem('export-format')
   if (last && [...format.options].some((o) => o.value === last)) format.value = last
   $('top').append(
     h('strong', { class: 'brand' }, 'Neko Animation'), pick, more,
-    h('div', { class: 'group' }, b('Open', 'Open a model or a project (Ctrl+O). You can also drop a file anywhere.', () => pick.click()), b('Import', 'Add animations from FBX, GLB or VRM files to this character (Ctrl+I). The files can be made for a different skeleton.', () => more.click()), b('Mannequin', 'Start with the built-in mannequin', () => { if (mayReplace()) ed.useMannequin() }), b('Ninja', 'Start with the ninja, her sword and a few animations. Free to use (MIT)', () => void openNinja()), b('Save', 'Save the animation and model as one project file (Ctrl+S)', saveProject)),
+    h('div', { class: 'group' }, b('Open', 'Open a model or a project (Ctrl+O). You can also drop a file anywhere.', () => pick.click()), b('Import', 'Add animations from FBX, GLB or VRM files to this character (Ctrl+I). The files can be made for a different skeleton.', () => more.click()), b('Mannequin', 'Start with the built-in mannequin', () => { if (mayReplace()) ed.useMannequin() }), b('Ninja', 'Start with the ninja, her sword and a few animations. Free to use (MIT)', () => void openNinja()), b('Machine', 'Start with a little walker with a turret, springs and two animations. Free to use (MIT)', () => { if (mayReplace()) { ed.useMachine(); toast('A walker that swings by itself. Press Space, then try “Fire” at the top.') } }), b('Save', 'Save the animation and model as one project file (Ctrl+S)', saveProject)),
     h('div', { class: 'group' }, undo, redo),
     h('div', { class: 'group' }, clips, name, b('New', 'New empty animation', () => ed.newClip(false)), b('Duplicate', 'Copy this animation', () => ed.newClip(true)), b('Delete', 'Delete this animation', () => ed.deleteClip())),
     h('div', { class: 'space' }),
@@ -219,6 +221,7 @@ function helpDialog(): void {
       h('li', {}, h('b', {}, 'Picture'), ' poses the character like a picture: lay the coloured dots over the body in it. Put one picture on the first frame and one on the last, and the app makes the move between. ', h('b', {}, 'Skeleton'), ' shows the same dots on the character, and you can drag them there too.'),
       h('li', {}, h('b', {}, 'Import'), ' adds animations from other files to this character, even when they were made for a different skeleton. Under Props you can put a sword or your own model in a hand.'),
       h('li', {}, h('b', {}, 'Action'), ' is for fights and stunts: choose frames with Shift on the ruler, then spin, flip, speed up, pause on a hit, or build one move out of several. To correct recorded motion, change “This frame” beside Key pose to one of the wider choices first.'),
+      h('li', {}, h('b', {}, 'Spring'), ' makes a turret, an antenna, a tail or a whole body swing after every move and come to rest. Your keys stay as they are. “Bake to keys” turns the swing into keys. A model without bones opens as a ', h('b', {}, 'machine'), ': click any part and animate it.'),
       h('li', {}, 'Export gives you the model with its animations as GLB or FBX, for Unity, Unreal, Godot, Blender or the web. “FBX, animation only” leaves the model out, for a character your game already has.')),
     h('table', {}, ...keys.map(([k, t]) => h('tr', {}, h('th', {}, ...k.split(' ').flatMap((x) => [h('kbd', {}, x), ' '])), h('td', {}, t)))))
   d.addEventListener('click', (e) => { if (e.target === d) d.close() })

@@ -6,10 +6,12 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import type { FbxImage } from '../core/fbx'
+import { MACHINE, makeMachine } from '../core/machine'
 import { makeMannequin } from '../core/mannequin'
 import { mergeRepeatedBones } from '../core/merge'
 import type { ModelFile } from '../core/project'
 import { buildRig, keepTopMotion, type HumanSlot, type Rig } from '../core/rig'
+import { readNotes, type Spring } from '../core/springs'
 
 export interface LoadedModel {
   readonly file: ModelFile
@@ -23,6 +25,8 @@ export interface LoadedModel {
   /** A texture's picture exactly as it is stored in the file, when that can be used elsewhere. */
   /** The skin is measured in the scene itself, so it shows the resting pose (FBX). */
   readonly skinInScene?: boolean
+  /** Springs that were stored with the parts, for a game to swing. */
+  readonly springs?: readonly Spring[]
   readonly storedImage?: (t: Texture) => Promise<FbxImage | undefined>
 }
 
@@ -51,17 +55,26 @@ export function mannequinModel(): LoadedModel {
   return { file: { name: 'Mannequin' }, rig: buildRig(makeMannequin()), clips: [], unit: 100 }
 }
 
+/** The characters that are made in code, by the name their project keeps. */
+export function builtInModel(name: string): LoadedModel {
+  if (name !== MACHINE) return mannequinModel()
+  return { file: { name: MACHINE }, rig: buildRig(makeMachine()), clips: [], unit: 100 }
+}
+
 export const MODEL_TYPES = ['glb', 'gltf', 'vrm', 'fbx']
 export const extension = (name: string): string => name.slice(name.lastIndexOf('.') + 1).toLowerCase()
 
 export async function loadModel(file: ModelFile, renderer: WebGLRenderer): Promise<LoadedModel> {
-  if (!file.data) return mannequinModel()
+  if (!file.data) return builtInModel(file.name)
   const type = extension(file.name)
   if (type === 'fbx') {
     // Textures an FBX only points to are not in the file; skip them instead of failing.
     const top: Group = new FBXLoader(new LoadingManager()).parse(file.data, '')
     mergeRepeatedBones(top)
-    return { file, rig: buildRig(keepTopMotion(top, top.animations), top.animations), clips: top.animations, unit: Number(top.userData.unitScaleFactor) || 1, skinInScene: true }
+    let root = keepTopMotion(top, top.animations)
+    // A file with a single part is opened as that part, which then needs a scene to move in.
+    if (root === top && 'ID' in top && !hasBones(top)) root = new Group().add(top)
+    return { file, rig: buildRig(root, top.animations), clips: top.animations, unit: Number(top.userData.unitScaleFactor) || 1, skinInScene: true }
   }
   if (!MODEL_TYPES.includes(type)) throw new Error(`"${file.name}" is not a model I can open. Use GLB, GLTF, VRM or FBX.`)
   const { loader, done } = gltfLoader(renderer)
@@ -70,7 +83,8 @@ export async function loadModel(file: ModelFile, renderer: WebGLRenderer): Promi
     const gltf = await loader.parseAsync(file.data, '')
     const vrm = gltf.userData.vrm as VRM | undefined
     if (vrm) VRMUtils.rotateVRM0(vrm)
-    const rig = buildRig(gltf.scene, gltf.animations, vrm ? vrmBones(vrm) : undefined)
+    const rig = buildRig(gltf.scene, gltf.animations, vrm ? vrmBones(vrm) : undefined, (o) => gltf.parser.associations.get(o)?.nodes !== undefined)
+    const springs = readNotes(rig)
     const nodeOf = (o: Object3D): number | undefined => {
       for (let p: Object3D | null = o; p; p = p.parent) {
         const n = gltf.parser.associations.get(p)?.nodes
@@ -82,7 +96,7 @@ export async function loadModel(file: ModelFile, renderer: WebGLRenderer): Promi
     }
     const isGlb = new DataView(file.data).getUint32(0, true) === 0x46546c67
     return {
-      file, rig, clips: gltf.animations, unit: 100,
+      file, rig, clips: gltf.animations, unit: 100, ...(springs.length ? { springs } : {}),
       storedImage: async (t) => {
         const { textures = [], images = [] } = gltf.parser.json as { textures?: { source?: number }[]; images?: { bufferView?: number; mimeType?: string }[] }
         const at = gltf.parser.associations.get(t)?.textures
@@ -102,6 +116,8 @@ export async function loadModel(file: ModelFile, renderer: WebGLRenderer): Promi
     done()
   }
 }
+
+const hasBones = (root: Object3D): boolean => { let found = false; root.traverse((o) => { if ((o as { isBone?: boolean }).isBone) found = true }); return found }
 
 function gltfLoader(renderer: WebGLRenderer): { loader: GLTFLoader; done: () => void } {
   const draco = new DRACOLoader()

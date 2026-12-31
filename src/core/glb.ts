@@ -1,7 +1,7 @@
 // Adds animations to a model file without touching anything else in it. Materials, textures, VRM
 // data and extensions we do not know about all come out byte for byte as they went in.
 
-interface GltfNode { matrix?: number[]; translation?: number[]; rotation?: number[]; scale?: number[]; mesh?: number }
+interface GltfNode { matrix?: number[]; translation?: number[]; rotation?: number[]; scale?: number[]; mesh?: number; extras?: Record<string, unknown> }
 export interface GltfJson {
   asset: { version: string; generator?: string }
   nodes?: GltfNode[]
@@ -21,6 +21,7 @@ export interface BakedAnimation {
   readonly name: string
   readonly times: Float32Array
   readonly channels: readonly BakedChannel[]
+  readonly extras?: object
 }
 
 const MAGIC = 0x46546c67
@@ -64,12 +65,18 @@ export function writeGlb(json: GltfJson, bin: Uint8Array): ArrayBuffer {
   return out
 }
 
-/** A file with these animations in place of the ones it had. */
-export function injectAnimations(file: ArrayBuffer, animations: readonly BakedAnimation[]): ArrayBuffer {
+/** A file with these animations in place of the ones it had, and with notes about springs on its nodes in place of older ones. */
+export function injectAnimations(file: ArrayBuffer, animations: readonly BakedAnimation[], springs: ReadonlyMap<number, object[]> = new Map()): ArrayBuffer {
   const { json, bin } = readGlb(file)
   const views = [...(json.bufferViews ?? [])]
   const accessors = [...(json.accessors ?? [])]
-  const nodes = (json.nodes ?? []).map((n) => ({ ...n }))
+  const nodes = (json.nodes ?? []).map((n, i) => {
+    const { nekoSprings: old, ...extras } = n.extras ?? {}
+    const mine = springs.get(i)
+    if (!old && !mine) return { ...n }
+    const { extras: _, ...rest } = n
+    return { ...rest, ...(mine || Object.keys(extras).length ? { extras: { ...extras, ...(mine ? { nekoSprings: mine } : {}) } } : {}) }
+  })
   const parts: Uint8Array[] = [bin]
   let size = bin.length
   const pad = (): void => {
@@ -101,7 +108,7 @@ export function injectAnimations(file: ArrayBuffer, animations: readonly BakedAn
         samplers.push({ input, output: add(c.values, type, false), interpolation: 'LINEAR' })
         return { sampler: samplers.length - 1, target: { node: c.node, path: c.path } }
       })
-      return { name: a.name, samplers, channels }
+      return { name: a.name, samplers, channels, ...(a.extras ? { extras: a.extras } : {}) }
     })
   pad()
   const all = new Uint8Array(size)
@@ -114,6 +121,13 @@ export function injectAnimations(file: ArrayBuffer, animations: readonly BakedAn
   const next: GltfJson = { ...json, nodes, buffers, bufferViews: views, accessors, animations: out }
   if (!out.length) delete next.animations
   return writeGlb(next, all)
+}
+
+/** Adds notes to the animations of a finished file, by name. */
+export function noteAnimations(file: ArrayBuffer, notes: ReadonlyMap<string, object>): ArrayBuffer {
+  const { json, bin } = readGlb(file)
+  const animations = (json.animations as { name?: string; extras?: object }[] | undefined)?.map((a) => ({ ...a, extras: { ...a.extras, ...notes.get(a.name ?? '') } }))
+  return writeGlb({ ...json, ...(animations ? { animations } : {}) }, bin)
 }
 
 type Loose = Record<string, any>

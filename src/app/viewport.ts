@@ -8,7 +8,6 @@ import { clone as cloneRig } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { keyFrames } from '../core/clip'
 import { setWorldRot, worldPos, worldRot } from '../core/ik'
 import { bodyMarks, POINTS, skeletonOf, viewAxes, type Fit, type PointName, type Size, type Skeleton } from '../core/openpose'
-import { applyPose } from '../core/pose'
 import type { Limb, Rig } from '../core/rig'
 import { colorOf, drawSkeleton, newCanvas } from './bones'
 import { css, fitCanvas, h } from './dom'
@@ -51,6 +50,8 @@ export class Viewport {
   private ghostProps: Editor['props'] | undefined
   private gizmoBusy = false
   private bodyOf: Rig | undefined
+  private leadOf: Rig | undefined
+  private lead = 0
   private body = new Set<number>()
 
   constructor(private readonly box: HTMLElement, private readonly ed: Editor) {
@@ -144,11 +145,27 @@ export class Viewport {
     this.look('three-quarter')
   }
 
-  look(from: Look): void {
+  /** The room the character takes up in this pose. A machine is more than its pivots, so its parts count too. */
+  private bounds(): Box3 {
     const { rig } = this.ed
     const box = new Box3()
     for (const n of rig.nodes) box.expandByPoint(worldPos(n.object))
-    this.aimAt(box.getCenter(new Vector3()), Math.max(rig.height, box.getSize(new Vector3()).length() * 0.7), from)
+    if (rig.machine) for (const m of rig.solids) {
+      if (!m.geometry.boundingBox) m.geometry.computeBoundingBox()
+      box.union(m.geometry.boundingBox!.clone().applyMatrix4(m.matrixWorld))
+    }
+    return box
+  }
+  /** Shows or hides the model itself. Hard parts go to another layer, because hiding them would hide what hangs from them. */
+  private showBody(on: boolean): void {
+    const { rig } = this.ed
+    for (const m of rig.meshes) m.visible = on
+    for (const m of rig.solids) m.layers.set(on ? 0 : 1)
+  }
+  look(from: Look): void {
+    const { rig } = this.ed
+    const box = this.bounds()
+    this.aimAt(box.getCenter(new Vector3()), Math.max(rig.height, box.getSize(new Vector3()).length() * (rig.machine ? 0.85 : 0.7)), from)
     // This already looks at where the character is now, so following starts from here.
     this.keepUp(false)
   }
@@ -185,7 +202,18 @@ export class Viewport {
   private spot(): Vector3 {
     const { rig } = this.ed
     const i = rig.human.get('center:hips')
-    return i === undefined ? new Vector3() : worldPos(rig.nodes[i]!.object).setY(0)
+    if (i !== undefined) return worldPos(rig.nodes[i]!.object).setY(0)
+    // A machine goes where the part goes that carries the most others.
+    if (!rig.machine) return new Vector3()
+    if (this.leadOf !== rig) {
+      this.leadOf = rig
+      const carried = rig.nodes.map(() => 0)
+      rig.nodes.forEach((n) => { for (let p = n.parent; p >= 0; p = rig.nodes[p]!.parent) carried[p]!++ })
+      const top = rig.nodes.flatMap((n, k) => (n.parent < 0 ? [k] : []))
+      this.lead = top.reduce((a, b) => (carried[b]! > carried[a]! ? b : a))
+    }
+    const n = rig.nodes[this.lead]!
+    return worldPos(n.object).sub(n.restWorldP).setY(0)
   }
   /** Moves the floor, the light and, when following, the camera along with a character that travels. */
   private keepUp(move: boolean): void {
@@ -238,8 +266,7 @@ export class Viewport {
     const middle = (k: number): Vector3 => (travels ? spots[k]! : new Vector3())
     if (close === undefined) frames.forEach((f, k) => {
       pose(f)
-      const one = new Box3()
-      for (const n of rig.nodes) one.expandByPoint(worldPos(n.object))
+      const one = this.bounds()
       for (const o of ed.propObjects) one.expandByObject(o)
       box.union(one.translate(middle(k).clone().negate()))
     })
@@ -259,7 +286,7 @@ export class Viewport {
     const seen = extras.map((o) => o.visible)
     try {
       for (const o of extras) o.visible = false
-      for (const m of rig.meshes) m.visible = true
+      this.showBody(true)
       this.renderer.setPixelRatio(1)
       this.renderer.setSize(size, ht, false)
       this.camera.aspect = size / ht
@@ -311,7 +338,7 @@ export class Viewport {
     const pixels = new Uint8Array(w * ht * 4)
     try {
       for (const o of extras) o.visible = false
-      for (const m of rig.meshes) m.visible = true
+      this.showBody(true)
       this.renderer.setPixelRatio(1)
       this.renderer.setSize(w, ht, false)
       this.renderer.render(this.scene, camera)
@@ -342,7 +369,7 @@ export class Viewport {
     if (!this.stale) return
     this.stale = false
     this.keepUp(this.ed.view.follow)
-    for (const m of this.ed.rig.meshes) m.visible = this.ed.view.mesh
+    this.showBody(this.ed.view.mesh)
     this.renderer.render(this.scene, this.camera)
     this.drawOverlay()
   }
@@ -494,7 +521,7 @@ export class Viewport {
     const p = this.press
     if (!p) {
       const point = this.gizmo.axis ? undefined : this.hitPoint(x, y)
-      const i = this.gizmo.axis || point ? -1 : this.hit(x, y)
+      const i = this.gizmo.axis || point || e.buttons ? -1 : this.ed.rig.machine ? this.under(x, y) : this.hit(x, y)
       if (i !== this.hover || point !== this.hoverPoint) {
         this.hover = i
         this.hoverPoint = point
@@ -554,16 +581,27 @@ export class Viewport {
     }
     if (e.type === 'pointercancel') return
     const { x, y } = this.aim(e)
+    this.aim(e)
+    this.ed.select(this.under(x, y))
+  }
+  /** What a click here selects. On a machine that is the part you see, not a pivot somewhere behind it. */
+  private under(x: number, y: number): number {
     const i = this.hit(x, y)
-    this.ed.select(i >= 0 ? i : this.pickMesh())
+    if (i >= 0 && (!this.ed.rig.machine || this.ed.tipLimb(i))) return i
+    const part = this.pickMesh()
+    return part >= 0 ? part : i
   }
   /** Clicking the body selects the bone that moves that spot the most. */
   private pickMesh(): number {
     const { rig } = this.ed
     if (!this.ed.view.mesh || !this.ed.view.bones) return -1
     for (const m of rig.meshes) m.boundingSphere = null
-    const hit = this.ray.intersectObjects(rig.meshes as SkinnedMesh[], false)[0]
+    const hit = this.ray.intersectObjects([...rig.meshes, ...rig.solids], false)[0]
     if (!hit?.face) return -1
+    if (!(hit.object as SkinnedMesh).isSkinnedMesh) {
+      for (let o: Object3D | null = hit.object; o; o = o.parent) if (rig.byObject.has(o)) return rig.byObject.get(o)!
+      return -1
+    }
     const mesh = hit.object as SkinnedMesh
     const [index, weight] = [mesh.geometry.getAttribute('skinIndex'), mesh.geometry.getAttribute('skinWeight')]
     if (!index || !weight) return -1
@@ -631,7 +669,7 @@ export class Viewport {
     if (!ed.view.trail || i < 0 || ed.playing) return
     const step = Math.max(1, Math.ceil(ed.clip.length / 400))
     for (let f = 0; f <= ed.clip.length; f += step) {
-      applyPose(ed.rig, ed.clip, f, { limbs: ed.limbs })
+      ed.pose(f)
       this.trail.push(worldPos(ed.rig.nodes[i]!.object))
     }
     ed.refresh()

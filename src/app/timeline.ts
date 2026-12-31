@@ -30,7 +30,7 @@ type Drag =
 export class Timeline {
   private readonly canvas = h('canvas', { class: 'timeline', tabIndex: 0 })
   private rows: Row[] = []
-  private open = new Set<string>()
+  private open = new Set<string>(['Parts'])
   private pxPerFrame = 8
   private scrollX = 0
   private scrollY = 0
@@ -51,7 +51,7 @@ export class Timeline {
       this.stale = true
     }).observe(box)
     ed.on((e) => {
-      if (e === 'model') { this.open.clear(); this.fit() }
+      if (e === 'model') { this.open = new Set(['Parts']); this.fit() }
       if (e === 'model' || e === 'doc') this.build()
       if (ed.clip.id !== this.shownClip) {
         this.shownClip = ed.clip.id
@@ -79,6 +79,7 @@ export class Timeline {
 
   private groupOf(node: number): string {
     const { rig } = this.ed
+    if (rig.machine) return 'Parts'
     if (rig.human.get('center:hips') === node) return 'Body'
     // A bone we cannot name (a twist bone, a sleeve) belongs with the part it hangs from.
     for (let i = node; i >= 0; i = rig.nodes[i]!.parent) {
@@ -109,7 +110,7 @@ export class Timeline {
       const label = channel === 'p' ? `${name} · move` : channel === 's' ? `${name} · size` : name
       groups.set(g, [...(groups.get(g) ?? []), { id, node: i, label }])
     }
-    const order = ['Body', 'Spine and head', 'Left arm', 'Right arm', 'Left fingers', 'Right fingers', 'Left leg', 'Right leg', 'Face', 'Other', 'Not on this model']
+    const order = ['Parts', 'Body', 'Spine and head', 'Left arm', 'Right arm', 'Left fingers', 'Right fingers', 'Left leg', 'Right leg', 'Face', 'Other', 'Not on this model']
     for (const g of order) {
       const list = groups.get(g)
       if (!list) continue

@@ -8,6 +8,7 @@ import { trackId, type Ease } from '../core/types'
 import { actionSection } from './action'
 import { h, icon, toast } from './dom'
 import type { Editor } from './editor'
+import { springSection } from './springs'
 
 type Update = () => void
 
@@ -78,7 +79,7 @@ export function leftPanel(ed: Editor, root: HTMLElement): void {
 
   const treeSection = (): HTMLElement => {
     const list = h('div', { class: 'tree', role: 'tree' })
-    const search = h('input', { type: 'search', placeholder: 'Find a bone', value: filter, 'aria-label': 'Find a bone' })
+    const search = h('input', { type: 'search', placeholder: ed.rig.machine ? 'Find a part' : 'Find a bone', value: filter, 'aria-label': 'Find a bone' })
     const rows = ed.rig.nodes.map((n, i) => {
       const el = h('button', { type: 'button', role: 'treeitem', onclick: () => ed.select(i) }, n.label)
       el.style.paddingLeft = `${8 + Math.min(12, n.depth) * 9}px`
@@ -92,15 +93,18 @@ export function leftPanel(ed: Editor, root: HTMLElement): void {
     search.addEventListener('input', show)
     let last = -1
     updates.push(() => {
+      const springs = new Set(ed.springs.map((s) => s.node))
       rows.forEach((r, i) => {
         r.classList.toggle('on', i === ed.selected)
+        r.classList.toggle('springy', springs.has(ed.rig.nodes[i]!.key))
+        r.title = springs.has(ed.rig.nodes[i]!.key) ? 'Swings by itself' : ''
         const key = ed.rig.nodes[i]!.key
         r.classList.toggle('keyed', ed.clip.tracks[trackId(key, 'q')] !== undefined || ed.clip.tracks[trackId(key, 'p')] !== undefined)
       })
       if (ed.selected !== last) rows[ed.selected]?.scrollIntoView({ block: 'nearest' })
       last = ed.selected
     })
-    const s = section(`Skeleton (${ed.rig.nodes.length} bones)`, search, list)
+    const s = section(ed.rig.machine ? `Parts (${ed.rig.nodes.length})` : `Skeleton (${ed.rig.nodes.length} bones)`, search, list)
     s.classList.add('grow')
     show()
     return s
@@ -123,19 +127,22 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
   const build = (): void => {
     updates = []
     const action = actionSection(ed)
-    updates.push(action.update)
-    root.replaceChildren(boneSection(), poseSection(), action.el, ...handSection(), propSection(), ...faceSection())
+    const spring = springSection(ed)
+    updates.push(spring.update, action.update)
+    root.replaceChildren(boneSection(), spring.el, poseSection(), action.el, ...handSection(), propSection(), ...faceSection())
     run()
   }
 
   const boneSection = (): HTMLElement => {
     const name = h('h2', {})
     const euler = new Euler()
+    /** What a key would hold, so without the swing of a spring. */
+    const now = (c: 'q'): Quaternion => new Quaternion().fromArray(ed.keyed(ed.selected, c))
     const rot = (['x', 'y', 'z'] as const).map((axis) =>
       numberField(axis.toUpperCase(), 1, (v) => {
         const n = ed.rig.nodes[ed.selected]
         if (!n) return
-        read(n.rest.q, n.object.quaternion)
+        read(n.rest.q, now('q'))
         euler[axis] = MathUtils.degToRad(v)
         ed.setLocal(ed.selected, 'q', n.rest.q.clone().multiply(new Quaternion().setFromEuler(euler)).toArray())
       }),
@@ -144,9 +151,9 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
       numberField(axis.toUpperCase(), 0.01, (v) => {
         const n = ed.rig.nodes[ed.selected]
         if (!n) return
-        const p = n.object.position.clone()
-        p[axis] = v
-        ed.setLocal(ed.selected, 'p', p.toArray())
+        const p = ed.keyed(ed.selected, 'p')
+        p['xyz'.indexOf(axis)] = v
+        ed.setLocal(ed.selected, 'p', p)
       }),
     )
     const read = (rest: Quaternion, q: Quaternion): Euler => euler.setFromQuaternion(rest.clone().invert().multiply(q))
@@ -159,17 +166,16 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
     const body = h('div', {},
       h('div', { class: 'row' }, move, turn, button('Reset', 'Back to how the model was made', () => ed.resetBone(ed.selected)), button('Key', 'Save only this bone at this frame (Shift+K)', () => ed.keyPose(true))),
       h('div', { class: 'xyz' }, h('span', {}, 'Turn'), ...rot.map((r) => r.el)), posRow, h('div', { class: 'row' }, custom))
-    const empty = h('p', { class: 'hint' }, 'Click a joint, or the body itself, to select a bone. Drag the square handles to move hands and feet.')
+    const empty = h('p', { class: 'hint' }, 'Click a joint, or the body itself, to select a bone or part. Drag the square handles to move hands and feet.')
     updates.push(() => {
       const n = ed.rig.nodes[ed.selected]
       name.textContent = n ? n.label : 'Nothing selected'
       body.hidden = !n
       empty.hidden = !!n
       if (!n) return
-      const e = read(n.rest.q, n.object.quaternion)
+      const e = read(n.rest.q, now('q'))
       ;[e.x, e.y, e.z].forEach((v, i) => rot[i]!.set(Math.round(MathUtils.radToDeg(v) * 10) / 10))
-      const p = n.object.position
-      ;[p.x, p.y, p.z].forEach((v, i) => pos[i]!.set(v))
+      ed.keyed(ed.selected, 'p').forEach((v, i) => pos[i]!.set(v))
       const movable = ed.movable(ed.selected)
       const isTip = ed.tipLimb(ed.selected) !== undefined
       posRow.hidden = !movable || isTip

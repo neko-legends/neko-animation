@@ -35,7 +35,7 @@ export const PRESETS: Readonly<Record<string, SpringShape>> = {
 export function presetFor(label: string): string {
   const n = label.toLowerCase()
   if (/antenna|aerial|whip|mast|wire/.test(n)) return 'Antenna'
-  if (/tail|cable|hose|rope|chain|hair|ear|scarf|ribbon/.test(n)) return 'Tail'
+  if (/tail|cable|hose|rope|chain|hair|scarf|ribbon|(^|[^a-z])ears?([^a-z]|$)/.test(n)) return 'Tail'
   if (/barrel|hull|chassis|body|suspension|wheel|hips|pelvis/.test(n)) return 'Suspension'
   if (/belly|breast|cheek|jelly|soft/.test(n)) return 'Soft'
   return 'Turret'
@@ -125,4 +125,31 @@ export const activeSprings = (rig: Rig, springs: readonly Spring[], off: readonl
     seen.add(own)
     return true
   })
+}
+
+/** What a game needs to swing the parts itself, for each part with a spring. `middle` and `spread` are its weight, in the part's own space. */
+export function springNotes(rig: Rig, springs: readonly Spring[], bodies: readonly ({ readonly middle: Vector3; readonly spread: number } | undefined)[]): Map<number, object[]> {
+  const out = new Map<number, object[]>()
+  for (const { node, kind, speed, bounce, amount, chain } of springs) {
+    const i = rig.byKey.get(node)
+    if (i === undefined) continue
+    const b = bodies[i]
+    out.set(i, [...(out.get(i) ?? []), { kind, speed, bounce, amount, chain, ...(b ? { middle: b.middle.toArray(), spread: b.spread } : {}) }])
+  }
+  return out
+}
+/** Reads those notes back from an opened file. Whatever does not fit is left out. */
+export function readNotes(rig: Rig): Spring[] {
+  return rig.nodes.flatMap((n) => {
+    const all = n.object.userData.nekoSprings as unknown
+    delete n.object.userData.nekoSprings
+    return Array.isArray(all) ? all.flatMap((x, k) => checkSpring({ ...(x as object), id: `spring-${n.key}-${k}`, node: n.key }) ?? []) : []
+  })
+}
+/** A spring from a file, or undefined when it makes no sense. */
+export function checkSpring(raw: unknown): Spring | undefined {
+  const s = raw as Record<string, unknown> | null
+  if (!s || typeof s !== 'object' || typeof s.node !== 'string' || (s.kind !== 'turn' && s.kind !== 'move')) return undefined
+  const num = (v: unknown, or: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : or)
+  return inRange({ id: typeof s.id === 'string' ? s.id : `spring-${s.node}-${s.kind}`, node: s.node, kind: s.kind, speed: num(s.speed, 2), bounce: num(s.bounce, 0.5), amount: num(s.amount, 1), chain: s.chain === true })
 }

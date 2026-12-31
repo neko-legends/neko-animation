@@ -1,6 +1,8 @@
 import { Vector3 } from 'three'
 import { worldPos } from '../core/ik'
 import { applyPose } from '../core/pose'
+import type { Spring } from '../core/springs'
+import { swing } from '../core/swing'
 import type { Limb, Rig } from '../core/rig'
 import type { Clip } from '../core/types'
 
@@ -8,7 +10,8 @@ export interface Finding { readonly what: string; readonly where: string; readon
 export interface Report { readonly ok: boolean; readonly findings: readonly Finding[]; readonly measured: string }
 
 /** Looks for the mistakes that make an animation feel wrong, frame by frame. */
-export function inspect(rig: Rig, clip: Clip, limbs: readonly Limb[], metres: number): Report {
+export function inspect(rig: Rig, clip: Clip, limbs: readonly Limb[], metres: number, springs: readonly Spring[] = []): Report {
+  const motion = swing(rig, clip, springs, limbs)
   const frames = clip.length + 1
   const h = rig.height
   const cm = (x: number): string => `${Math.round(x * metres * 1000) / 10} cm`
@@ -21,7 +24,7 @@ export function inspect(rig: Rig, clip: Clip, limbs: readonly Limb[], metres: nu
   const path = new Map([...watched].map((i) => [i, [] as Vector3[]]))
   const missed = new Map<string, number[]>()
   for (let f = 0; f < frames; f++) {
-    for (const id of applyPose(rig, clip, f, { limbs })) missed.set(id, [...(missed.get(id) ?? []), f])
+    for (const id of applyPose(rig, clip, f, { limbs, springs: motion })) missed.set(id, [...(missed.get(id) ?? []), f])
     for (const [i, p] of path) p.push(worldPos(rig.nodes[i]!.object))
   }
   const findings: Finding[] = []

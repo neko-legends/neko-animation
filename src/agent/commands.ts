@@ -7,6 +7,7 @@ import { worldPos } from '../core/ik'
 import { bendAngle } from '../core/pose'
 import { PARTS, partBones, SPINS, type BodyPart } from '../core/moves'
 import type { Limb } from '../core/rig'
+import { PRESETS, type Spring, type SpringShape } from '../core/springs'
 import { EASES, parseTrackId, type Clip, type ClipPicture, type Ease } from '../core/types'
 import type { Editor, ExportFormat } from '../app/editor'
 import type { Look, Viewport } from '../app/viewport'
@@ -169,12 +170,27 @@ function reportFit(ed: Editor, s: Solved): Json {
   }
 }
 
+const springLabel = (ed: Editor, s: Spring): string => `${ed.rig.nodes[ed.rig.byKey.get(s.node)!]!.label} ${s.kind === 'turn' ? 'angle' : 'place'}`
+const to2 = (x: number): number => Math.round(x * 100) / 100
+/** A spring with what it does in the open animation. */
+function reportSpring(ed: Editor, s: Spring): Json {
+  const set = { bone: ed.rig.nodes[ed.rig.byKey.get(s.node)!]!.label, swings: s.kind === 'turn' ? 'angle' : 'place', speed: to2(s.speed), bounce: to2(s.bounce), amount: to2(s.amount), chain: s.chain }
+  if (ed.springRests(s.id)) return { ...set, off: true }
+  const m = ed.measureSpring(s.id)
+  if (!m.biggest) return { ...set, biggestSwing: 0, advice: 'Nothing pushes it in this animation. Key a move of this part, or of something it hangs from.' }
+  return {
+    ...set, ...(s.kind === 'turn' ? { biggestSwingDegrees: to2(m.biggest) } : { biggestSwingCm: to2(m.biggest * 100) }), atFrame: m.at,
+    ...(m.calmAfter === undefined ? { calm: 'never: the loop keeps pushing it' } : { secondsUntilCalm: to2(m.calmAfter) }), stillMovingAtTheEnd: m.swinging,
+    ...(m.swinging ? { framesMissing: m.missing, advice: `It has not come to rest on the last frame. Use spring with action change and add_frames: true, or make the animation ${m.missing} frames longer.` } : {}),
+  }
+}
+
 function status({ ed }: App): Json {
   const c = ed.clip
   return {
-    model: ed.model.file.name, height: Math.round(ed.rig.height * metres(ed) * 1000) / 1000, bones: ed.rig.nodes.length, faceShapes: ed.rig.morphs.length,
+    model: ed.model.file.name, height: Math.round(ed.rig.height * metres(ed) * 1000) / 1000, ...(ed.rig.machine ? { parts: ed.rig.nodes.length } : { bones: ed.rig.nodes.length }), faceShapes: ed.rig.morphs.length,
     animation: { name: c.name, fps: c.fps, length: c.length, seconds: c.length / c.fps, loop: c.loop, keys: count(ed), keyFrames: C.keyFrames(c).length > 40 ? `${C.keyFrames(c).length} frames` : C.keyFrames(c) },
-    animations: ed.clips.map((x) => x.name), props: ed.props.map((p) => p.name), ...(c.pictures?.length ? { pictures: c.pictures.map((p) => p.f) } : {}), frame: ed.wholeFrame, unsaved: ed.dirty, posedButNotKeyed: ed.unkeyed,
+    animations: ed.clips.map((x) => x.name), props: ed.props.map((p) => p.name), ...(ed.springs.length ? { springs: ed.springs.map((s) => `${springLabel(ed, s)}${ed.springRests(s.id) ? ' (off here)' : ''}`) } : {}), ...(c.pictures?.length ? { pictures: c.pictures.map((p) => p.f) } : {}), frame: ed.wholeFrame, unsaved: ed.dirty, posedButNotKeyed: ed.unkeyed,
     limbs: ed.limbs.map((l) => ({ id: l.id, ik: ed.ikOn(l.id), at: fromScene(ed, worldPos(ed.rig.nodes[l.end]!.object)), pins: c.pins.filter((p) => p.limb === l.id).map((p) => ({ from: p.start, to: p.end ?? 'end', holdsAngle: p.lockRot, ease: p.ease })) })),
     outOfReach: ed.missed, undo: ed.canUndo ?? null, redo: ed.canRedo ?? null,
   }
@@ -196,14 +212,15 @@ export const COMMANDS: Record<string, Command> = {
     },
   },
   open: {
-    about: 'Opens a model (GLB, GLTF, VRM, FBX) or a .nekoanim project. With no path, opens a character that comes with the app.', file: 'in', quiet: true,
-    args: { path: PATH, character: one(['mannequin', 'ninja'], 'Without path. mannequin (default) is plain. ninja has a sword, fingers, a face and a few animations.'), discard: yes('Throw away unsaved changes in the open animation.') },
+    about: 'Opens a model (GLB, GLTF, VRM, FBX) or a .nekoanim project. A model without bones opens as a machine: each named part works like a bone. With no path, opens a character that comes with the app.', file: 'in', quiet: true,
+    args: { path: PATH, character: one(['mannequin', 'ninja', 'machine'], 'Without path. mannequin (default) is plain. ninja has a sword, fingers, a face and a few animations. machine is a four-legged walker with a turret, springs and two animations.'), discard: yes('Throw away unsaved changes in the open animation.') },
     run: async (app, a) => {
       mayReplace(app.ed, a.discard)
       const [f] = (a.files ?? []) as InFile[]
       if (f && a.character) throw new Error('Give either "path" or "character".')
       if (f) await app.open(f.name, f.data)
       else if (a.character === 'ninja') await app.ed.useNinja(app.view.renderer)
+      else if (a.character === 'machine') app.ed.useMachine()
       else app.ed.useMannequin()
       return status(app)
     },
@@ -260,9 +277,11 @@ export const COMMANDS: Record<string, Command> = {
   },
   export: {
     about: 'Writes a finished file for a game engine or Blender, with pins and IK baked in.', file: 'out', quiet: true, required: ['path'],
-    args: { path: PATH, format: one(['glb', 'fbx', 'fbx-motion'], 'glb keeps the original file and adds the animation (a VRM stays a VRM). fbx is the model and animation. fbx-motion is the skeleton and animation only.'), all: yes('All animations (default) or only the current one.'), overwrite: yes('Replace the file if it exists.') },
+    args: { path: PATH, format: one(['glb', 'fbx', 'fbx-motion'], 'glb keeps the original file and adds the animation (a VRM stays a VRM). fbx is the model and animation. fbx-motion is the skeleton and animation only.'), all: yes('All animations (default) or only the current one.'), springs: one(['baked', 'live'], 'baked (default) works the swing of springs into the motion, so it looks the same everywhere. live, glb only, leaves it out and writes the settings of each spring into the extras of its part (nekoSprings), for a game that swings it by itself.'), overwrite: yes('Replace the file if it exists.') },
     run: async ({ ed, baseName }, a) => {
-      const r = await ed.exportModel(a.all !== false, (a.format ?? 'glb') as ExportFormat)
+      if (a.springs === 'live' && (a.format ?? 'glb') !== 'glb') throw new Error('springs: live works with format glb only. FBX has no place for the settings, so use baked.')
+      if (a.springs === 'live' && !ed.springs.length) throw new Error('There is no spring to leave to the game. Add one with spring, or export without springs: live.')
+      const r = await ed.exportModel(a.all !== false, (a.format ?? 'glb') as ExportFormat, a.springs === 'live')
       return { file: { name: `${baseName()}-animated.${r.ext}`, data: new Uint8Array(r.data) }, result: { animations: a.all === false ? [ed.clip.name] : ed.clips.map((c) => c.name), ...(r.skippedPictures ? { picturesLeftOut: r.skippedPictures } : {}) } }
     },
   },
@@ -301,7 +320,7 @@ export const COMMANDS: Record<string, Command> = {
         const n = ed.rig.nodes[i]!
         // As if everything above this bone were at rest, so each angle means the same in any pose.
         const above = n.restWorldQ.clone().multiply(n.rest.q.clone().invert())
-        const local = above.clone().invert().multiply(turnOf(ed, t)).multiply(above).multiply(a.add ? n.object.quaternion : n.rest.q)
+        const local = above.clone().invert().multiply(turnOf(ed, t)).multiply(above).multiply(a.add ? new Quaternion().fromArray(ed.keyed(i, 'q')) : n.rest.q)
         widely(ed, a, () => ed.setLocal(i, 'q', local.normalize().toArray()))
       }
       return { frame: ed.wholeFrame, turned: Object.keys(a.bones) }
@@ -645,6 +664,44 @@ export const COMMANDS: Record<string, Command> = {
     args: { part: PART, bones: BONES, ...STRETCH, catch_up: int('Frames it takes to catch up after "to". Default 8.') },
     run: ({ ed }, a) => { const s = stretch(ed, a); if (s[1] >= ed.clip.length) throw new Error('Leave some frames after "to" to catch up.'); ed.keepStill(some(ed, a), a.catch_up ?? 8, s); return short(ed) },
   },
+  spring: {
+    about: 'Lets a part swing after every move and come to rest, without keys for it: a turret, an antenna, a tail, a body on its suspension. It belongs to the character, so it works in every animation, and it is in every picture and export. The answer says how far it swings, when it is calm, and whether it still moves at the end. Pinned hands and feet stay put.', required: ['action'],
+    args: {
+      action: one(['add', 'change', 'list', 'remove', 'bake'], 'bake turns the swing into keys of the open animation that can be edited, and switches the spring off there. Without bone, bake takes all springs.'),
+      bone: str('The bone or part that swings.'), like: one(Object.keys(PRESETS), 'A ready-made start. Left out with add, the name of the part decides.'), swings: one(['angle', 'place'], 'Its angle, or its place. A part can have one spring for each.'),
+      speed: num('Swings each second, 0.1 to 12. Heavy parts are slow.'), bounce: num('0 stops without going past, 1 swings on for long.'), amount: num('0 to 3. 1 is what the physics gives.'), chain: yes('Everything that hangs from it swings too, each piece a little later.'),
+      off: yes('change: true switches it off in the open animation only, false switches it on again.'), add_frames: yes('add and change: make the open animation long enough for it to come to rest.'), copy: yes('bake: into a copy of the animation, so this one keeps its spring.'),
+    },
+    run: ({ ed }, a) => {
+      if (a.action === 'list') return ed.springs.map((s) => reportSpring(ed, s))
+      for (const [k, [low, high]] of Object.entries({ speed: [0.1, 12], bounce: [0, 1], amount: [0, 3] })) if (a[k] !== undefined && (a[k] < low! || a[k] > high!)) throw new Error(`${k} goes from ${low} to ${high}.`)
+      const kind = a.swings === undefined ? undefined : a.swings === 'angle' ? 'turn' : 'move'
+      const numbers: Partial<SpringShape> = Object.fromEntries((['speed', 'bounce', 'amount', 'chain'] as const).filter((k) => a[k] !== undefined).map((k) => [k, a[k]]))
+      if (a.bone === undefined && a.action !== 'bake') throw new Error('Give the "bone" that swings.')
+      const i = a.bone === undefined ? -1 : bone(ed, a.bone)
+      const settle = (id: string): Json => {
+        const added = a.add_frames ? ed.addCalmFrames(id) : 0
+        return { ...reportSpring(ed, ed.springs.find((s) => s.id === id)!), ...(added ? { addedFrames: added, length: ed.clip.length } : {}) }
+      }
+      if (a.action === 'add') return settle(ed.addSpring(i, a.like, { ...numbers, ...(kind ? { kind } : {}) }).id)
+      const of = i < 0 ? ed.springs : ed.springsOf(i)
+      const found = kind ? of.filter((s) => s.kind === kind) : of
+      if (!found.length) throw new Error(`${i < 0 ? 'This character' : ed.rig.nodes[i]!.label} has no spring${kind ? ` for its ${a.swings}` : ''}. There is: ${ed.springs.map((s) => springLabel(ed, s)).join(', ') || 'none; make one with add'}.`)
+      if (a.action === 'bake') {
+        const live = found.filter((s) => !ed.springRests(s.id))
+        const { keys } = ed.bakeSprings(live.map((s) => s.id), a.copy === true)
+        return { animation: ed.clip.name, baked: live.map((s) => springLabel(ed, s)), keys, offHere: true }
+      }
+      if (a.action === 'remove') { for (const s of found) ed.removeSpring(s.id); return { removed: found.map((s) => springLabel(ed, s)), left: ed.springs.map((s) => springLabel(ed, s)) } }
+      if (found.length > 1) throw new Error(`${ed.rig.nodes[i]!.label} has two springs. Say which one with "swings": "angle" or "place".`)
+      const { id } = found[0]!
+      const { kind: own, ...rest } = a.like ? PRESETS[a.like]! : ({} as Partial<SpringShape>)
+      if (own && own !== found[0]!.kind) throw new Error(`${a.like} is for the ${own === 'turn' ? 'angle' : 'place'} of a part. Add a second spring for that.`)
+      if (a.like || Object.keys(numbers).length) ed.changeSpring(id, { ...rest, ...numbers })
+      if (a.off !== undefined) ed.restSpring(id, a.off)
+      return settle(id)
+    },
+  },
   measure: {
     about: 'How fast a bone, or the far end of a prop, moves: the fastest frame, and the stretches where it really swings. That is where a hit, a throw or a pause belongs.', quiet: true,
     args: { bone: str('Which bone. Default right hand.'), prop: str('Or which prop, measured at its far end.') },
@@ -702,7 +759,7 @@ export const COMMANDS: Record<string, Command> = {
   check: {
     about: 'Measures the animation: feet that slide or sink into the floor, pins out of reach, sudden jumps, and a loop that does not meet. Use it with picture.', quiet: true, args: {},
     run: ({ ed }) => {
-      const out = inspect(ed.rig, ed.clip, ed.limbs, metres(ed))
+      const out = inspect(ed.rig, ed.clip, ed.limbs, metres(ed), ed.springs)
       ed.emit('frame')
       return out
     },
@@ -720,7 +777,7 @@ export const COMMANDS: Record<string, Command> = {
         if (!c || c.quiet || name === 'batch') throw new Error(`Step ${k + 1}: "${name}" cannot be used in a batch. Use: ${Object.keys(COMMANDS).filter((n) => !COMMANDS[n]!.quiet && n !== 'batch').join(', ')}.`)
         try {
           checkArgs(String(name), args)
-          results.push(await c.run(app, args))
+          results.push(await runOne(app, String(name), args))
         } catch (e) {
           throw new Error(`Step ${k + 1} (${name}): ${e instanceof Error ? e.message : e} Nothing was changed.`)
         }
@@ -760,6 +817,10 @@ function checkArgs(name: string, args: Json): void { fits(schemaOf(COMMANDS[name
 /** The list an AI gets, in the form MCP uses. */
 export const tools = () => Object.entries(COMMANDS).map(([name, c]) => ({ name, description: c.about, inputSchema: schemaOf(c), file: c.file ?? null }))
 
+/** These need what is seen. All others work on the keys, so for them every spring is at rest and places and angles are exact. */
+const LIVELY = new Set(['spring', 'prop', 'pin', 'unpin', 'batch', 'animation', 'import'])
+const runOne = async (app: App, name: string, args: Json): Promise<unknown> => (LIVELY.has(name) ? COMMANDS[name]!.run(app, args) : app.ed.withoutSprings(() => COMMANDS[name]!.run(app, args)))
+
 let queue: Promise<unknown> = Promise.resolve()
 /** Runs one command. Calls wait for each other, and each edit becomes one undo step. */
 export function call(app: App, name: string, args: Json = {}): Promise<Reply> {
@@ -779,7 +840,7 @@ export function call(app: App, name: string, args: Json = {}): Promise<Reply> {
     ed.keepAngle = true
     ed.beginDrag(name === 'batch' ? `${(args.steps as unknown[]).length} changes by AI` : `${name[0]!.toUpperCase()}${name.slice(1).replace('_', ' ')} by AI`)
     try {
-      const r = await c.run(app, args)
+      const r = await runOne(app, name, args)
       ed.endDrag()
       return wrap(r)
     } catch (e) {

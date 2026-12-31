@@ -138,7 +138,7 @@ export function buildRig(root: Object3D, clips: readonly AnimationClip[] = [], k
     })
   }
 
-  const human = mapHuman(nodes, byObject, (n) => animated.has(n.object.name) || animated.has(n.object.uuid), known)
+  const human = mapHuman(nodes, byObject, (n) => animated.has(n.object.name) || animated.has(n.object.uuid), known, machine)
   const at = (slot: HumanSlot): Vector3 | undefined => {
     const i = human.get(slot)
     return i === undefined ? undefined : nodes[i]!.restWorldP
@@ -213,7 +213,7 @@ const isUnder = (nodes: readonly RigNode[], child: number, above: number): boole
   return false
 }
 
-function mapHuman(nodes: readonly RigNode[], byObject: ReadonlyMap<Object3D, number>, moves: (n: RigNode) => boolean, known?: KnownBones): Map<HumanSlot, number> {
+function mapHuman(nodes: readonly RigNode[], byObject: ReadonlyMap<Object3D, number>, moves: (n: RigNode) => boolean, known?: KnownBones, machine = false): Map<HumanSlot, number> {
   const out = new Map<HumanSlot, number>()
   if (known?.size) {
     for (const [slot, o] of known) {
@@ -233,6 +233,9 @@ function mapHuman(nodes: readonly RigNode[], byObject: ReadonlyMap<Object3D, num
       if (under !== undefined && !isUnder(nodes, i, under)) return
       if (best === undefined || nodes[i]!.depth < nodes[best]!.depth) best = i
     })
+    // A machine may have four legs. Two of them are not its left and right one.
+    const b = best
+    if (machine && b !== undefined && names.some((n, i) => i !== b && n.side === side && n.part === part && nodes[i]!.depth === nodes[b]!.depth)) return undefined
     return best
   }
   const put = (slot: HumanSlot, i: number | undefined): void => {
