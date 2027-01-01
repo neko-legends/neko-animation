@@ -59,7 +59,7 @@ export function tolerance(rig: Rig, id: string): number {
 const recorded = (t: Track): boolean => t.length > 8 && t.length > (t.at(-1)!.f - t[0]!.f) * 0.5
 
 /** Gives the frames from `a` to `b` new values and leaves the rest of the track alone. */
-function rewrite(rig: Rig, clip: Clip, id: string, a: number, b: number, value: (f: number, now: number[]) => readonly number[], rest: readonly number[], loose = 0.5): Clip {
+export function rewrite(rig: Rig, clip: Clip, id: string, a: number, b: number, value: (f: number, now: number[]) => readonly number[], rest: readonly number[], loose = 0.5): Clip {
   const quat = isTurn(id)
   const was: Track = clip.tracks[id] ?? [{ f: 0, v: rest, e: 'auto' }]
   const loop = clip.loop ? clip.length : undefined

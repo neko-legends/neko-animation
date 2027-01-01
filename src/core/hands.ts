@@ -43,10 +43,10 @@ export function handFrame(rig: Rig, side: HandSide): { hand: number; across: Vec
   return { hand, across, along, palm }
 }
 
-interface Hinge { readonly node: number; readonly k: number; readonly degrees: number; readonly fan: number; readonly dir: Vector3; readonly axis: Vector3; readonly toward: Vector3 }
+export interface Hinge { readonly node: number; readonly k: number; readonly degrees: number; readonly fan: number; readonly dir: Vector3; readonly axis: Vector3; readonly toward: Vector3 }
 
 /** Works out each finger's hinges from the model itself: which way it closes and which way it leans, in the joint's own space. */
-function hinges(rig: Rig, side: HandSide): Map<Finger, Hinge[]> {
+export function hinges(rig: Rig, side: HandSide): Map<Finger, Hinge[]> {
   const out = new Map<Finger, Hinge[]>()
   const frame = handFrame(rig, side)
   if (!frame) return out
@@ -71,6 +71,16 @@ function hinges(rig: Rig, side: HandSide): Map<Finger, Hinge[]> {
     if (list.length) out.set(finger, list)
   }
   return out
+}
+
+/** How far a finger joint was already closed when the model was built, in radians. */
+export function builtCurl(rig: Rig, side: HandSide, finger: Finger, k: number): number {
+  const at = (n: number): Vector3 | undefined => { const i = rig.human.get(n ? `${side}:${finger}${n}` as HumanSlot : `${side}:hand`); return i === undefined ? undefined : rig.nodes[i]!.restWorldP }
+  const [a, b, c] = [at(k), at(k + 1), at(k + 2)]
+  const j = hinges(rig, side).get(finger)?.[k]
+  if (!a || !b || !c || !j || (finger === 'thumb' && !k)) return 0
+  const [before, now] = [b.clone().sub(a).normalize(), c.clone().sub(b).normalize()]
+  return Math.asin(Math.min(1, Math.max(-1, before.cross(now).dot(j.axis.clone().applyQuaternion(rig.nodes[j.node]!.restWorldQ)))))
 }
 
 /** Local rotations that give these fingers this shape. Fingers left out are not touched. */

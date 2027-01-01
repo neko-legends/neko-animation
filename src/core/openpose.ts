@@ -223,6 +223,8 @@ export interface SolveOptions {
   readonly floor?: number
   /** Which part of the picture is the middle of the scene. */
   readonly centre?: number
+  /** Brings joints of the finished pose back to where they can go, before it is measured. */
+  readonly settle?: () => void
 }
 export interface Solved { readonly fit: Fit; readonly facing: number; readonly notes: readonly string[]; readonly off: Partial<Record<PointName, number>> }
 
@@ -411,6 +413,8 @@ export function solvePose(rig: Rig, { body, hands }: Skeleton, o: SolveOptions =
   }
 
   solveHead(rig, body, projector(rig, fit), chestTurn, spine.length ? spine.at(-1)! : hipsAt, notes)
+
+  o.settle?.()
 
   const off: Partial<Record<PointName, number>> = {}
   const project = projector(rig, fit)

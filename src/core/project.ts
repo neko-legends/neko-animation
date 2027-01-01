@@ -1,4 +1,5 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { checkJoint, type JointLimit } from './limits'
 import { BUILT_IN, type Prop } from './props'
 import { EASES, type Clip, type ClipPicture, type Ease, type Hold, type Pin, type Track } from './types'
 
@@ -10,6 +11,10 @@ export interface ProjectState {
   /** Bones turned into extra IK limbs. */
   readonly customTips: readonly string[]
   readonly props: readonly Prop[]
+  /** Joints keep to how far they go. */
+  readonly natural: boolean
+  /** What the person changed about joints, by the key of the bone. */
+  readonly joints: Readonly<Record<string, JointLimit>>
 }
 
 /** Models of props and pictures to pose from, by the name their `source` uses. Names of pictures start with this. */
@@ -76,6 +81,8 @@ export function checkState(raw: Record<string, unknown>): ProjectState {
       if (!p || typeof p.bone !== 'string' || typeof p.source !== 'string' || !vec(p.at, 3) || !vec(p.turn, 3)) return []
       return [{ id: typeof p.id === 'string' ? p.id : `prop-${i}`, name: String(p.name ?? 'Prop'), bone: p.bone, source: p.source, at: p.at as Prop['at'], turn: p.turn as Prop['turn'], size: Math.max(1e-4, num(p.size, 1)) }]
     }),
+    natural: raw.natural !== false,
+    joints: Object.fromEntries(Object.entries((raw.joints ?? {}) as Record<string, unknown>).flatMap(([key, j]) => { const good = checkJoint(j); return good ? [[key, good]] : [] })),
   }
 }
 
