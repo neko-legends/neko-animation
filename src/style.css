@@ -93,8 +93,9 @@ h2 { font-size: 12px; font-weight: 600; margin: 0 0 8px; color: var(--dim); over
 .check { display: flex; align-items: center; gap: 6px; min-height: 24px; }
 .dim { color: var(--dim); }
 
-.limb-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 76px; gap: 4px; margin-bottom: 4px; }
-.limb { justify-content: flex-start; background: none; overflow: hidden; border-left: 3px solid var(--accent); border-radius: 3px 6px 6px 3px; }
+.limb-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 72px; gap: 4px; margin-bottom: 4px; }
+.limb-row .pin { padding-inline: 5px; }
+.limb { justify-content: flex-start; padding-inline: 7px 0; background: none; overflow: hidden; border-left: 3px solid var(--accent); border-radius: 3px 6px 6px 3px; }
 .limb.left { border-left-color: var(--left); }
 .limb.right { border-left-color: var(--right); }
 .limb.on { background: var(--raised); }
