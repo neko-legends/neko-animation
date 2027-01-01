@@ -246,6 +246,14 @@ describe('springs', () => {
       const longer = measureSwing(rig, { ...short, length: 40 + m.missing }, springs, 'Head-turn')
       expect([longer.swinging, longer.missing]).toEqual([false, 0])
       expect(longer.calmAfter).toBeCloseTo((40 + m.missing - 36) / 60, 1)
+      // One that rings for most of a minute is worked out, not played to its end. That may be a swing too long, never too short.
+      const rings = [spring('Head', { speed: 0.7, bounce: 1 })]
+      const long = measureSwing(rig, short, rings, 'Head-turn')
+      const played = swing(rig, { ...short, length: 40 + 90 * 60 }, rings)!.pieces.find((p) => p.node === rig.byKey.get('Head'))!.x
+      const loud = Array.from({ length: played.length / 3 }, (_, f) => f).filter((f) => Math.hypot(played[f * 3]!, played[f * 3 + 1]!, played[f * 3 + 2]!) > 0.3 * DEG).at(-1)!
+      expect(loud).toBeGreaterThan(25 * 60)
+      expect(40 + long.missing).toBeGreaterThanOrEqual(loud + 1)
+      expect(40 + long.missing).toBeLessThan(loud + 60)
     })
 
     it('is quick: ten seconds at 60 fps with three springs in under 100 ms', () => {
@@ -332,6 +340,32 @@ describe('springs', () => {
     expect([0, 0.5, 1, 1.5, 2].map((f) => Math.round(angle(f)))).toEqual([170, 180, 170, 170, 170])
   })
 
+  it('comes back calm when it was hidden by making it nothing', () => {
+    for (const size of [0, 0.001]) for (const loop of [false, true]) {
+      const rig = tank()
+      const clip = clipOf(30, 4, { 'Body|q': () => about(Y, 70), 'Body|s': (t) => [1, 1, 1].map((x) => (t >= 1 && t <= 2 ? x * size : x)) }, loop)
+      const m = swing(rig, clip, [spring('Turret')])
+      const seen = Array.from({ length: 121 }, (_, f) => f).filter((f) => f < 30 || f > 60)
+      for (const f of seen) expect(off(m, rig, 'Turret', f).length() / DEG, `frame ${f}, made ${size}`).toBeLessThan(0.1)
+    }
+  })
+
+  it('turns evenly inside a part that is stretched, and its swing never jerks there', () => {
+    const rig = tank()
+    const body = rig.nodes[rig.byKey.get('Body')!]!
+    for (const k of [body.object.scale, body.rest.s]) k.set(1, 2, 0.5)
+    const tilted = v(0.3, 1, 0.2).normalize()
+    const clip = clipOf(60, 3, { 'Turret|q': (t) => about(tilted, 300 * t) })
+    const turret = rig.nodes[rig.byKey.get('Turret')!]!.object
+    const faces = Array.from({ length: 181 }, (_, f) => { applyPose(rig, clip, f); return worldRot(turret) })
+    for (const [f, q] of faces.entries()) {
+      expect(q.length()).toBeCloseTo(1, 9)
+      if (f) expect(q.angleTo(faces[f - 1]!) / DEG, `frame ${f}`).toBeLessThan(15)
+    }
+    const x = Array.from({ length: 181 }, (_, f) => off(swing(rig, clip, [spring('Turret')]), rig, 'Turret', f))
+    for (let f = 1; f < 181; f++) expect(x[f]!.distanceTo(x[f - 1]!) / DEG, `frame ${f}`).toBeLessThan(15)
+  })
+
   it('swings the right way in a part that is mirrored', () => {
     const plain = tank()
     const flipped = tank()
@@ -345,6 +379,5 @@ describe('springs', () => {
       const o = rig.nodes[rig.byKey.get('Rod')!]!.object
       expect(v(0, 0.5, 0).applyMatrix4(o.matrixWorld).sub(worldPos(o)).z).toBeLessThan(-0.05)
     }
-   
   })
 })

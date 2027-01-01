@@ -3,7 +3,7 @@ import * as C from '../core/clip'
 import { fan, fingerOf, HAND_SHAPES, type FingerPose, type HandShape, type HandSide } from '../core/hands'
 import { FINGERS } from '../core/names'
 import { POINTS, projector, skeletonOf, toJson, type Fit, type Point, type PointName, type Skeleton, type Solved } from '../core/openpose'
-import { worldPos } from '../core/ik'
+import { worldPos, worldRot } from '../core/ik'
 import { bendAngle } from '../core/pose'
 import { PARTS, partBones, SPINS, type BodyPart } from '../core/moves'
 import type { Limb } from '../core/rig'
@@ -214,6 +214,7 @@ function reportSpring(ed: Editor, s: Spring): Json {
   const set = { bone: ed.rig.nodes[ed.rig.byKey.get(s.node)!]!.label, swings: s.kind === 'turn' ? 'angle' : 'place', speed: to2(s.speed), bounce: to2(s.bounce), amount: to2(s.amount), chain: s.chain }
   if (ed.springRests(s.id)) return { ...set, off: true }
   const m = ed.measureSpring(s.id)
+  if (m.held) return { ...set, biggestSwing: 0, advice: 'Its joint holds it still. Give that more room with joint, action set.' }
   if (!m.biggest) return { ...set, biggestSwing: 0, advice: 'Nothing pushes it in this animation. Key a move of this part, or of something it hangs from.' }
   return {
     ...set, ...(s.kind === 'turn' ? { biggestSwingDegrees: to2(m.biggest) } : { biggestSwingCm: to2(m.biggest * 100) }), atFrame: m.at,
@@ -374,7 +375,7 @@ export const COMMANDS: Record<string, Command> = {
       const o = ed.rig.nodes[l.end]!
       if (!a.to && !a.by && !a.bend) throw new Error('Give "to", "by" or "bend".')
       const at = a.to || a.by ? target(ed, l.end, a) : undefined
-      const turned = a.angle ? turnOf(ed, a.angle).multiply(o.restWorldQ) : o.object.getWorldQuaternion(new Quaternion())
+      const turned = a.angle ? turnOf(ed, a.angle).multiply(o.restWorldQ) : worldRot(o.object)
       if (at) {
         const pin = ed.pinOf(l.id)
         ed.keepAngle = a.angle !== undefined || l.kind !== 'arm'
@@ -406,7 +407,7 @@ export const COMMANDS: Record<string, Command> = {
     },
   },
   joint: {
-    about: 'How far joints go. A person\'s joints are natural by themselves: knees and elbows never fold backwards, necks and wrists never twist round. On a machine or anything else, choose the kind of joint for a bone. This only holds back changes you make; motion that is already there stays as it is until you use fix. When a change was held back, its result says so under stopped.', required: ['action'],
+    about: 'How far joints go. A person\'s joints are natural by themselves: knees and elbows never fold backwards, necks and wrists never twist round. On a machine or anything else, choose the kind of joint for a bone. This only holds back changes you make and springs that swing; motion that is already there stays as it is until you use fix. When a change was held back, its result says so under stopped.', required: ['action'],
     args: {
       action: one(['list', 'set', 'clear', 'turn', 'natural', 'fix'], 'list: how far joints go and where they are now. set: the kind of joint. clear: natural again, or free on a machine. turn: set one number that list shows, like Bend of the left knee. natural: switch the limits on or off with "on". fix: repair the joints that check reports, on the chosen frames only.'),
       bone: str('Bone or joint, like left knee, right wrist or a bone name. For list, leave it out for all of them.'), frame: FRAME,

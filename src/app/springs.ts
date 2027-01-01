@@ -12,6 +12,7 @@ export function swingWords(ed: Editor, s: Spring): { text: string; missing: numb
   if (ed.springRests(s.id)) return { text: 'Off in this animation.', missing: 0 }
   const m = ed.measureSpring(s.id)
   const far = s.kind === 'turn' ? `${m.biggest.toFixed(m.biggest < 10 ? 1 : 0)}°` : `${(m.biggest * 100).toFixed(1)} cm`
+  if (m.held) return { text: 'Its joint holds it still. Give that more room, or switch off “Keep joints natural”.', missing: 0 }
   if (m.biggest < (s.kind === 'turn' ? 0.05 : 0.0005)) return { text: 'Nothing pushes it here. Key a move of this part, or of something it hangs from.', missing: 0 }
   const calm = m.calmAfter === undefined ? 'It never rests in this loop.' : `Calm ${m.calmAfter.toFixed(1)} s after the last move.`
   return { text: `Swings up to ${far} at frame ${m.at}. ${calm}`, missing: m.swinging ? m.missing : 0 }

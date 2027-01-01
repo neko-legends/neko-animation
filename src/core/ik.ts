@@ -74,11 +74,25 @@ export function solveTwoBone(a: Vector3, b: Vector3, c: Vector3, target: Vector3
 
 const parentQ = new Quaternion()
 const worldQ = new Quaternion()
+const square = new Matrix4()
+const [side0, side1, side2] = [new Vector3(), new Vector3(), new Vector3()]
+
+/**
+ * Where a part faces. The sides of a part that turns inside a stretched one are not square to each other. Read
+ * as they are, that would be no clean turn, and it would jump while the part turns evenly.
+ */
+export function facingOf(m: Matrix4, to: Quaternion = new Quaternion()): Quaternion {
+  const size = m.determinant()
+  if (!size) return to.identity()
+  side0.setFromMatrixColumn(m, 0).normalize()
+  if (size < 0) side0.negate()
+  side1.setFromMatrixColumn(m, 1)
+  side1.addScaledVector(side0, -side0.dot(side1)).normalize()
+  return to.setFromRotationMatrix(square.makeBasis(side0, side1, side2.crossVectors(side0, side1)))
+}
 
 export const worldPos = (o: Object3D): Vector3 => new Vector3().setFromMatrixPosition(o.matrixWorld)
-export const worldRot = (o: Object3D): Quaternion => o.getWorldQuaternion(new Quaternion())
-
-const [side0, side1, side2] = [new Vector3(), new Vector3(), new Vector3()]
+export const worldRot = (o: Object3D, to?: Quaternion): Quaternion => { o.updateWorldMatrix(true, false); return facingOf(o.matrixWorld, to) }
 
 /** A turn of the scene, as the same turn seen from inside a part. Also right for parts that are mirrored. */
 export function turnInside(m: Matrix4, turn: Quaternion): Quaternion {
@@ -90,17 +104,29 @@ export function turnInside(m: Matrix4, turn: Quaternion): Quaternion {
   return new Quaternion(v.dot(side0) * flip, v.dot(side1) * flip, v.dot(side2) * flip, turn.w).normalize()
 }
 
+/** The way back from `turnInside`: a turn seen from inside a part, as the turn of the scene that it is. */
+export function turnOutside(m: Matrix4, turn: Quaternion): Quaternion {
+  side0.setFromMatrixColumn(m, 0).normalize()
+  side1.setFromMatrixColumn(m, 1).normalize()
+  side2.setFromMatrixColumn(m, 2).normalize()
+  // The sides of a part that is stretched at an angle are not square to each other.
+  const [a, b, c] = [side1.clone().cross(side2), side2.clone().cross(side0), side0.clone().cross(side1)]
+  const k = (m.determinant() < 0 ? -1 : 1) / side0.dot(a)
+  const v = a.multiplyScalar(turn.x).addScaledVector(b, turn.y).addScaledVector(c, turn.z).multiplyScalar(k)
+  return new Quaternion(v.x, v.y, v.z, turn.w).normalize()
+}
+
 /** Sets a node's rotation so that it faces `q` in the world. Its parent must be up to date. */
 export function setWorldRot(o: Object3D, q: Quaternion): void {
   if (o.parent && o.parent.matrixWorld.determinant() < 0) {
     // Inside a mirrored part a turn goes the other way round.
     o.updateMatrixWorld(true)
-    o.getWorldQuaternion(parentQ)
+    worldRot(o, parentQ)
     o.quaternion.premultiply(turnInside(o.parent.matrixWorld, q.clone().multiply(parentQ.invert()))).normalize()
     o.updateMatrixWorld(true)
     return
   }
-  if (o.parent) o.parent.getWorldQuaternion(parentQ)
+  if (o.parent) worldRot(o.parent, parentQ)
   else parentQ.identity()
   o.quaternion.copy(parentQ.invert().multiply(q)).normalize()
   o.updateMatrixWorld(true)
@@ -108,6 +134,6 @@ export function setWorldRot(o: Object3D, q: Quaternion): void {
 
 /** Turns a node by a world-space rotation, about its own joint. */
 export function turnInWorld(o: Object3D, turn: Quaternion): void {
-  o.getWorldQuaternion(worldQ)
+  worldRot(o, worldQ)
   setWorldRot(o, turn.clone().multiply(worldQ))
 }

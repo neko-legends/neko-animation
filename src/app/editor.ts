@@ -864,7 +864,7 @@ export class Editor {
     // A spring that rests in only one of the two is worked into the keys of the other, or it would swing twice or not at all.
     const settled = (c: Clip, other: Clip): Clip => {
       const live = this.springs.filter((s) => other.springsOff?.includes(s.id) && !c.springsOff?.includes(s.id)).map((s) => s.id)
-      return live.length ? bakeSprings(this.rig, c, this.springs, live, this.limbs) : c
+      return live.length ? bakeSprings(this.rig, c, this.springs, live, this.limbs, this.clamp) : c
     }
     const [first, second] = [settled(this.clip, next), settled(next, this.clip)]
     const r = M.join(this.rig, first, back.length ? { ...second, holds: [...back, ...(second.holds ?? [])] } : second, o, this.limbs)
