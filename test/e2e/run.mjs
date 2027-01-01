@@ -416,7 +416,13 @@ async function springs() {
   const { page, close, errors } = await launch()
   const js = (fn, arg) => page.evaluate(fn, arg)
   const pick = async (name) => { await page.fill('input[type=search] >> nth=0', name); await page.click('.tree button:visible') }
-  const swing = () => page.waitForTimeout(300).then(() => page.innerText('.spring .measured'))
+  // Without a graphics card, playing leaves seconds of pictures waiting to be drawn, and every click waits behind them.
+  const drawn = () => js(() => { const gl = window.nekoAnimation.view.renderer.getContext(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)) })
+  // The words follow a moment after the last change, or later when the computer is busy.
+  const swing = async (unlike) => {
+    await page.waitForFunction((unlike) => { const t = document.querySelector('.spring .measured')?.textContent; return t && t !== unlike }, unlike)
+    return page.innerText('.spring .measured')
+  }
   let file
   await check('the walker opens with a button, and a click on a part selects that part', async () => {
     await page.click('#top >> text="Machine"')
@@ -443,17 +449,15 @@ async function springs() {
     await page.mouse.move(box.x + box.width - 10, box.y + box.height / 2, { steps: 8 })
     await page.mouse.up()
     assert.ok(Number(await page.inputValue('input[aria-label="Bounce, exact"]')) > 0.85)
-    const after = await swing()
-    assert.notEqual(after, before)
+    await swing(before)
     assert.match(await page.innerText('.spring .late'), /Still swinging on the last frame/)
     assert.equal(await js(() => window.nekoAnimation.ed.canUndo), 'Bounce of spring')
     assert.equal(await js(() => JSON.stringify(window.nekoAnimation.ed.clip.tracks)), tracks)
     await page.click('.spring .late button')
-    await swing()
-    assert.equal(await page.isVisible('.spring .late'), false)
+    await page.waitForSelector('.spring .late', { state: 'hidden' })
     await page.keyboard.press('Control+z')
     await page.keyboard.press('Control+z')
-    assert.equal(await swing(), before)
+    await page.waitForFunction((t) => document.querySelector('.spring .measured').textContent === t, before)
   })
   await check('a spring is added, seen while it plays, switched off and removed', async () => {
     const turn = () => js(() => { const { ed } = window.nekoAnimation; ed.setFrame(48); return ed.rig.nodes[ed.rig.byKey.get('Turret')].object.quaternion.x })
@@ -466,6 +470,7 @@ async function springs() {
     await page.keyboard.press('Space')
     const seen = await js(async () => { const { ed } = window.nekoAnimation; let most = 0; for (let k = 0; k < 400 && ed.playing; k++) { await new Promise(requestAnimationFrame); most = Math.max(most, Math.abs(ed.rig.nodes[ed.rig.byKey.get('Turret')].object.quaternion.x)) } return most })
     assert.ok(seen > 0.02, `swung ${seen} while it played`)
+    await drawn()
     await page.click('text="Off in this animation"')
     assert.equal(await turn(), 0)
     await page.click('text="Off in this animation"')
@@ -482,6 +487,7 @@ async function springs() {
     await page.keyboard.press('Space')
     await page.keyboard.press('Control+z')
     await page.keyboard.press('Control+z')
+    await drawn()
     await pick('Turret')
   })
   await check('the feet stay exactly where they are pinned while everything swings', async () => {
@@ -541,6 +547,7 @@ async function springs() {
     await drop()
     await page.click('#choose >> text="Put it in the right hand"')
     await page.waitForFunction(() => window.nekoAnimation.ed.props.length === 1)
+    await drawn()
     await drop()
     page.once('dialog', (d) => d.accept())
     await page.click('#choose >> text="Open it as a machine"')

@@ -48,7 +48,7 @@ const pebble = (size: V, middle: V, up = 0.8, round = 0.8) => (around: number, h
   return p.addScaledVector(n, out).add(new Vector3(...middle))
 }
 type Pebble = ReturnType<typeof pebble>
-const whole = (p: Pebble): BufferGeometry => skin((u, v) => p(u * Math.PI * 2, (v - 0.5) * Math.PI), 56, 32)
+const whole = (p: Pebble): BufferGeometry => skin((u, v) => p(u * Math.PI * 2, (v - 0.5) * Math.PI), 40, 22)
 /** A panel that rises out of a pebble with soft edges. Angles in degrees. */
 const panel = (p: Pebble, [a0, a1]: readonly [number, number], [h0, h1]: readonly [number, number], rise: number, square = 4): BufferGeometry => skin((u, v) => {
   const r = Math.max(Math.abs(u * 2 - 1), Math.abs(v * 2 - 1))
@@ -57,10 +57,10 @@ const panel = (p: Pebble, [a0, a1]: readonly [number, number], [h0, h1]: readonl
   const k = r > 1e-9 ? r / (Math.abs(x) ** square + Math.abs(y) ** square) ** (1 / square) : 1
   const edge = 1 - r ** 6
   return p(MathUtils.lerp(a0, a1, (x * k + 1) / 2) * MathUtils.DEG2RAD, MathUtils.lerp(h0, h1, (y * k + 1) / 2) * MathUtils.DEG2RAD, rise * edge - 0.004)
-}, 24, 24)
+}, 15, 15)
 
 /** Turned on a lathe: pairs of radius and height, from the bottom up. */
-const lathe = (profile: readonly (readonly [number, number])[], sides = 36): BufferGeometry => {
+const lathe = (profile: readonly (readonly [number, number])[], sides = 24): BufferGeometry => {
   // Corners get a small round edge, so they catch the light.
   const pts = profile.map(([r, y]) => new Vector2(r, y))
   const soft: Vector2[] = []
@@ -69,14 +69,14 @@ const lathe = (profile: readonly (readonly [number, number])[], sides = 36): Buf
     if (!a || !b) return soft.push(p)
     const cut = Math.min(0.012, a.distanceTo(p) * 0.4, b.distanceTo(p) * 0.4)
     const [s, e] = [p.clone().add(a.clone().sub(p).setLength(cut)), p.clone().add(b.clone().sub(p).setLength(cut))]
-    for (const t of [0, 0.25, 0.5, 0.75, 1]) soft.push(s.clone().multiplyScalar((1 - t) ** 2).addScaledVector(p, 2 * t * (1 - t)).addScaledVector(e, t * t))
+    for (const t of [0, 0.5, 1]) soft.push(s.clone().multiplyScalar((1 - t) ** 2).addScaledVector(p, 2 * t * (1 - t)).addScaledVector(e, t * t))
     return 0
   })
   const g = new LatheGeometry(soft, sides)
   g.deleteAttribute('uv')
   return g
 }
-const ball = (r: number, at: V, size: V = [1, 1, 1]): BufferGeometry => new SphereGeometry(r, 28, 20).scale(...(size as [number, number, number])).translate(...(at as [number, number, number]))
+const ball = (r: number, at: V, size: V = [1, 1, 1]): BufferGeometry => new SphereGeometry(r, 20, 12).scale(...(size as [number, number, number])).translate(...(at as [number, number, number]))
 /** Stands something made along Y between two points. */
 const between = (g: BufferGeometry, a: V, b: V): BufferGeometry => {
   const [from, to] = [new Vector3(...a), new Vector3(...b)]
@@ -88,7 +88,7 @@ const ear = (hollow: boolean): BufferGeometry => skin((u, v) => {
   const w = (1 - v) ** 0.8 * (1 + 0.5 * v) * (hollow ? 0.66 : 1)
   const y = (hollow ? 0.012 : 0) + v * (hollow ? 0.1 : 0.135)
   return new Vector3(0.062 * w * pow(Math.cos(a), 0.9), y, -0.024 * w * pow(Math.sin(a), 0.9) + (hollow ? 0.012 * (1 - v * 0.6) : 0) - 0.01 * v * v)
-}, 28, 16)
+}, 20, 10)
 
 // ---------- the walker ----------
 
@@ -126,11 +126,11 @@ export function makeMachine(): Group {
     shell: [whole(hull)],
     accent: [
       panel(hull, [-32, 32], [14, 46], 0.02), panel(hull, [58, 122], [10, 40], 0.016), panel(hull, [-122, -58], [10, 40], 0.016),
-      between(lathe([[0.05, 0], [0.052, 0.014], [0.036, 0.022]], 28), [0, -0.01, 0.35], [0, -0.012, 0.4]),
+      between(lathe([[0.05, 0], [0.052, 0.014], [0.036, 0.022]], 20), [0, -0.01, 0.35], [0, -0.012, 0.4]),
     ],
     dark: [
       whole(pebble([0.255, 0.1, 0.31], [0, -0.055, 0], 0.75, 0.8)), pipe(0.085), pipe(-0.085),
-      lathe([[0.2, 0.06], [0.2, 0.128], [0.175, 0.142], [0, 0.142]], 48),
+      lathe([[0.2, 0.06], [0.2, 0.128], [0.175, 0.142], [0, 0.142]], 36),
       ...LEGS.map(([, x, z]) => ball(0.075, [0.235 * x, -0.005, 0.235 * z])),
     ],
     glow: [ball(0.038, [0, -0.011, 0.36], [1, 1, 0.55])],
@@ -144,27 +144,27 @@ export function makeMachine(): Group {
     shell: [whole(head)],
     accent: [
       panel(head, [150, 210], [-8, 34], 0.02),
-      between(lathe([[0.07, 0], [0.074, 0.02], [0.064, 0.052], [0.05, 0.058]], 36), [0, 0.075, 0.195], [0, 0.075, 0.3]),
+      between(lathe([[0.07, 0], [0.074, 0.02], [0.064, 0.052], [0.05, 0.058]], 26), [0, 0.075, 0.195], [0, 0.075, 0.3]),
       between(lathe([[0.034, 0], [0.034, 0.016], [0.02, 0.024], [0, 0.024]], 24), [0.236, 0.13, 0.01], [0.3, 0.13, 0.01]),
       between(lathe([[0.034, 0], [0.034, 0.016], [0.02, 0.024], [0, 0.024]], 24), [-0.236, 0.13, 0.01], [-0.3, 0.13, 0.01]),
     ],
     dark: [
-      panel(head, [-58, 58], [-2, 46], 0.018, 3), lathe([[0.165, -0.004], [0.172, 0.01], [0.172, 0.034], [0.15, 0.05]], 48),
-      between(lathe([[0.056, 0], [0.058, 0.02], [0.046, 0.026]], 32), [0.222, 0.13, 0.01], [0.3, 0.13, 0.01]),
-      between(lathe([[0.056, 0], [0.058, 0.02], [0.046, 0.026]], 32), [-0.222, 0.13, 0.01], [-0.3, 0.13, 0.01]),
+      panel(head, [-58, 58], [-2, 46], 0.018, 3), lathe([[0.165, -0.004], [0.172, 0.01], [0.172, 0.034], [0.15, 0.05]], 36),
+      between(lathe([[0.056, 0], [0.058, 0.02], [0.046, 0.026]], 22), [0.222, 0.13, 0.01], [0.3, 0.13, 0.01]),
+      between(lathe([[0.056, 0], [0.058, 0.02], [0.046, 0.026]], 22), [-0.222, 0.13, 0.01], [-0.3, 0.13, 0.01]),
       lathe([[0.021, 0.2], [0.021, 0.262], [0.012, 0.272], [0, 0.272]], 20).translate(0.13, 0, -0.12),
     ],
     glow: [eye(1), eye(-1)],
   })
   // It slides straight back into the turret when it fires.
   part('Barrel', 'Turret', [0, top + 0.075, 0.24], {
-    shell: [between(lathe([[0.041, 0], [0.041, 0.13], [0.035, 0.14]], 32), [0, 0, 0], [0, 0, 1])],
-    dark: [between(lathe([[0, -0.1], [0.028, -0.1], [0.028, 0.235]], 28), [0, 0, 0], [0, 0, 1])],
-    accent: [between(lathe([[0.028, 0.222], [0.043, 0.23], [0.047, 0.245], [0.047, 0.295], [0.04, 0.306], [0.027, 0.306], [0.025, 0.24], [0, 0.24]], 32), [0, 0, 0], [0, 0, 1])],
+    shell: [between(lathe([[0.041, 0], [0.041, 0.13], [0.035, 0.14]], 22), [0, 0, 0], [0, 0, 1])],
+    dark: [between(lathe([[0, -0.1], [0.028, -0.1], [0.028, 0.235]], 20), [0, 0, 0], [0, 0, 1])],
+    accent: [between(lathe([[0.028, 0.222], [0.043, 0.23], [0.047, 0.245], [0.047, 0.295], [0.04, 0.306], [0.027, 0.306], [0.025, 0.24], [0, 0.24]], 22), [0, 0, 0], [0, 0, 1])],
   })
   // It opens backwards, about the hinge at its far edge.
   part('Hatch', 'Turret', [-0.03, top + 0.286, -0.15], {
-    accent: [lathe([[0.088, -0.012], [0.09, 0.008], [0.078, 0.02], [0, 0.024]], 40).translate(0, 0, 0.09)],
+    accent: [lathe([[0.088, -0.012], [0.09, 0.008], [0.078, 0.02], [0, 0.024]], 28).translate(0, 0, 0.09)],
     dark: [
       new TorusGeometry(0.026, 0.0065, 10, 24, Math.PI).translate(0, 0.02, 0.1),
       between(lathe([[0, 0], [0.013, 0], [0.013, 0.08], [0, 0.08]], 16), [-0.04, 0.002, 0], [0.04, 0.002, 0]),
@@ -196,16 +196,16 @@ export function makeMachine(): Group {
     const O: V = [0, 0, 0]
     part(`${name} thigh`, 'Body', hip, {
       dark: [ball(0.058, O), between(lathe([[0.032, 0], [0.032, long]], 20), O, up)],
-      shell: [between(lathe([[0.036, 0.055], [0.056, 0.08], [0.062, 0.14], [0.054, long - 0.055], [0.04, long - 0.045]], 32), O, up)],
+      shell: [between(lathe([[0.036, 0.055], [0.056, 0.08], [0.062, 0.14], [0.054, long - 0.055], [0.04, long - 0.045]], 22), O, up)],
     })
     part(`${name} shin`, `${name} thigh`, knee, {
       dark: [ball(0.052, O), between(lathe([[0.025, 0], [0.025, tall]], 20), O, down)],
-      accent: [between(lathe([[0.058, -0.012], [0.062, 0.004], [0.06, 0.02], [0.042, 0.03]], 32), O, down), between(lathe([[0.044, 0.296], [0.0525, 0.302], [0.0515, 0.336], [0.042, 0.342]], 28), O, down)],
-      shell: [between(lathe([[0.034, 0.05], [0.055, 0.075], [0.06, 0.14], [0.047, 0.3], [0.042, tall - 0.14], [0.032, tall - 0.125]], 32), O, down)],
+      accent: [between(lathe([[0.058, -0.012], [0.062, 0.004], [0.06, 0.02], [0.042, 0.03]], 22), O, down), between(lathe([[0.044, 0.296], [0.0525, 0.302], [0.0515, 0.336], [0.042, 0.342]], 20), O, down)],
+      shell: [between(lathe([[0.034, 0.05], [0.055, 0.075], [0.06, 0.14], [0.047, 0.3], [0.042, tall - 0.14], [0.032, tall - 0.125]], 22), O, down)],
     })
     part(`${name} foot`, `${name} shin`, foot, {
-      dark: [ball(0.036, O), lathe([[0, -0.062], [0.082, -0.062], [0.086, -0.05], [0.08, -0.042]], 36)],
-      shell: [lathe([[0.083, -0.046], [0.08, -0.03], [0.05, -0.004], [0.034, 0.002]], 36)],
+      dark: [ball(0.036, O), lathe([[0, -0.062], [0.082, -0.062], [0.086, -0.05], [0.08, -0.042]], 26)],
+      shell: [lathe([[0.083, -0.046], [0.08, -0.03], [0.05, -0.004], [0.034, 0.002]], 26)],
     })
   }
   return root
