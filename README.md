@@ -167,6 +167,8 @@ All animations are made with the app's own commands in `scripts/ninja-moves.mjs`
 
 ## Free pumpkin, a springy game item
 
+![The jack-o'-lantern out of its box, in a field at dusk](assets/pumpkin.jpg)
+
 A cat-eared jack-o'-lantern on a spring, in a purple box with brass corners. Use it in anything, also in games you sell, on the same terms as the ninja (MIT).
 
 | File | What it is |
