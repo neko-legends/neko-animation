@@ -15,6 +15,12 @@ const check = async (name, fn) => {
   console.log('ok  ', name)
 }
 
+/** Picks one of the characters that come with the app. */
+const example = async (page, name) => {
+  await page.click('#top >> text="Examples"')
+  await page.click(`#examples >> text="${name}"`)
+}
+
 async function editing() {
   const { page, close, errors } = await launch()
   const js = (fn, arg) => page.evaluate(fn, arg)
@@ -397,7 +403,7 @@ async function files() {
 async function ninja() {
   const { page, errors, close } = await launch()
   await check('the free ninja opens with her sword and moves, and exports as GLB and FBX', async () => {
-    await page.getByRole('button', { name: 'Ninja', exact: true }).click()
+    await example(page, 'Ninja')
     await page.waitForFunction(() => window.nekoAnimation.ed.model.file.name === 'Ninja.glb')
     const n = await page.evaluate(async () => {
       const { ed, view } = window.nekoAnimation
@@ -429,7 +435,7 @@ async function springs() {
   }
   let file
   await step('the walker opens with a button, and a click on a part selects that part', async () => {
-    await page.click('#top >> text="Machine"')
+    await example(page, 'Machine')
     await page.selectOption('select[aria-label="Animation"]', { label: 'Fire' })
     const at = await js(() => {
       const { ed, view } = window.nekoAnimation
@@ -542,7 +548,7 @@ async function springs() {
   })
   await step('dropping a model without bones asks whether to open it or to hold it', async () => {
     page.once('dialog', (d) => d.accept())
-    await page.click('#top >> text="Mannequin"')
+    await example(page, 'Mannequin')
     const drop = () => js((data) => {
       const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
       const t = new DataTransfer()
@@ -557,6 +563,102 @@ async function springs() {
     page.once('dialog', (d) => d.accept())
     await page.click('#choose >> text="Open it as a machine"')
     await page.waitForFunction(() => window.nekoAnimation.ed.rig.machine)
+  })
+  assert.deepEqual(errors, [])
+  await close()
+}
+
+async function pumpkin() {
+  const { page, errors, close } = await launch()
+  const js = (fn, arg) => page.evaluate(fn, arg)
+  const head = (frames) => js((frames) => {
+    const { ed } = window.nekoAnimation
+    const o = ed.rig.nodes.find((n) => n.label === 'Pumpkin').object
+    return frames.map((f) => { ed.setFrame(f); return o.getWorldPosition(o.position.clone()).y })
+  }, frames)
+  await check('the pumpkin opens from the menu and plays, and its springs are there to change', async () => {
+    await example(page, 'Pumpkin')
+    await page.waitForFunction(() => window.nekoAnimation.ed.model.file.name === 'Pumpkin.glb')
+    assert.deepEqual(await js(() => window.nekoAnimation.ed.clips.map((c) => c.name)), ['Shake', 'Pop', 'Bounce', 'Hide'])
+    assert.equal(await js(() => window.nekoAnimation.ed.springs.length), 7)
+    const seen = await js(() => {
+      const { ed, view } = window.nekoAnimation
+      let triangles = 0
+      view.scene.traverse((o) => { if (o.isSkinnedMesh) triangles += o.geometry.index.count / 3 })
+      return { triangles, dirty: ed.dirty }
+    })
+    assert.ok(seen.triangles > 5000 && !seen.dirty, JSON.stringify(seen))
+    await page.keyboard.press('Home')
+    await page.keyboard.press('Space')
+    await page.waitForFunction(() => window.nekoAnimation.ed.frame > 30)
+    await page.keyboard.press('Space')
+    assert.equal(await js(() => window.nekoAnimation.ed.playing), false)
+  })
+  await check('the camera leaves room for what pops out of the closed box', async () => {
+    const top = await js(() => {
+      const { ed, view } = window.nekoAnimation
+      ed.setFrame(0)
+      view.look('front')
+      ed.setFrame(27)
+      const o = ed.rig.nodes.find((n) => n.label === 'Leaf').object
+      return view.toScreen(o.localToWorld(o.position.clone().set(0, 0.06, 0))).y
+    })
+    assert.ok(top > 40, `the leaf is at ${top} pixels`)
+    await js(() => window.nekoAnimation.view.look('three-quarter'))
+  })
+  const before = await head([27, 40, 60])
+  await check('more Bounce with the mouse swings the pumpkin further, without a new key', async () => {
+    const at = await js(() => {
+      const { ed, view } = window.nekoAnimation
+      ed.setFrame(ed.clip.length)
+      ed.refresh()
+      view.redraw()
+      view.frame()
+      const o = ed.rig.nodes.find((n) => n.label === 'Pumpkin').object
+      const box = document.querySelector('#view').getBoundingClientRect()
+      const p = view.toScreen(o.getWorldPosition(o.position.clone()))
+      return [p.x + box.x, p.y + box.y]
+    })
+    await page.mouse.click(...at)
+    assert.equal(await page.innerText('#right h2 >> nth=0'), 'Pumpkin')
+    const keys = await js(() => JSON.stringify(window.nekoAnimation.ed.clip.tracks))
+    const box = await page.locator('input[aria-label="Bounce"]').boundingBox()
+    const was = Number(await page.inputValue('input[aria-label="Bounce, exact"]'))
+    await page.mouse.move(box.x + 8 + (box.width - 16) * was, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width - 14, box.y + box.height / 2, { steps: 8 })
+    await page.mouse.up()
+    const after = await head([27, 40, 60])
+    assert.ok(after[0] > before[0] + 0.02, `${before} and ${after}`)
+    assert.equal(await js(() => JSON.stringify(window.nekoAnimation.ed.clip.tracks)), keys)
+    await page.keyboard.press('Control+z')
+    assert.deepEqual(await head([27, 40, 60]), before)
+  })
+  await check('baking makes keys that look the same, and one undo brings the spring back', async () => {
+    const was = await js(() => JSON.stringify(window.nekoAnimation.ed.clip))
+    await page.click('text="Bake to keys"')
+    assert.match(await page.innerText('#toast'), /The swing is now \d+ keys/)
+    const baked = await head([27, 40, 60])
+    before.forEach((y, k) => assert.ok(Math.abs(y - baked[k]) < 0.003, `${before} and ${baked}`))
+    assert.ok(await js(() => window.nekoAnimation.ed.clip.tracks['Pumpkin|p'].length > 12))
+    await page.keyboard.press('Control+z')
+    assert.equal(await js(() => JSON.stringify(window.nekoAnimation.ed.clip)), was)
+  })
+  await check('the size of a part is a number in the panel, and Reset takes it back', async () => {
+    const size = () => js(() => { const { ed } = window.nekoAnimation; return ed.rig.nodes[ed.selected].object.scale.x })
+    await js(() => window.nekoAnimation.ed.setFrame(100))
+    await page.fill('input[aria-label="Size"]', '1.4')
+    await page.keyboard.press('Enter')
+    assert.ok(Math.abs((await size()) - 1.4) < 1e-6)
+    await page.fill('input[aria-label="Size"]', '0')
+    await page.keyboard.press('Enter')
+    assert.match(await page.innerText('#toast'), /more than 0/)
+    assert.ok(Math.abs((await size()) - 1.4) < 1e-6)
+    await page.click('#right >> text="Reset"')
+    assert.ok(Math.abs((await size()) - 1) < 1e-6)
+    await page.keyboard.press('Control+z')
+    await page.keyboard.press('Control+z')
+    assert.equal(await js(() => window.nekoAnimation.ed.canUndo), undefined)
   })
   assert.deepEqual(errors, [])
   await close()
@@ -754,7 +856,7 @@ async function joints() {
   await close()
 }
 
-const results = await Promise.allSettled([editing(), files(), ninja(), springs(), joints(), noGraphics()])
+const results = await Promise.allSettled([editing(), files(), ninja(), springs(), joints(), pumpkin(), noGraphics()])
 fs.rmSync(tmp, { recursive: true, force: true })
 const failed = results.filter((r) => r.status === 'rejected')
 for (const f of failed) console.error('FAILED', f.reason)

@@ -158,6 +158,10 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
         ed.setLocal(ed.selected, 'p', p)
       }),
     )
+    const size = numberField('×', 0.05, (v) => {
+      try { if (ed.selected >= 0) ed.setSize(ed.selected, v) } catch (e) { toast(e instanceof Error ? e.message : String(e), true); size.set(ed.sizeOf(ed.selected)) }
+    })
+    size.input.setAttribute('aria-label', 'Size')
     const read = (rest: Quaternion, q: Quaternion): Euler => euler.setFromQuaternion(rest.clone().invert().multiply(q))
     const move = button('Move', 'Move (W)', () => ed.setTool('move'), 'toggle')
     const turn = button('Rotate', 'Rotate (E)', () => ed.setTool('rotate'), 'toggle')
@@ -167,7 +171,8 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
     const posRow = h('div', { class: 'xyz' }, h('span', {}, 'Place'), ...pos.map((p) => p.el))
     const body = h('div', {},
       h('div', { class: 'row' }, move, turn, button('Reset', 'Back to how the model was made', () => ed.resetBone(ed.selected)), button('Key', 'Save only this bone at this frame (Shift+K)', () => ed.keyPose(true))),
-      h('div', { class: 'xyz' }, h('span', {}, 'Turn'), ...rot.map((r) => r.el)), posRow, h('div', { class: 'row' }, custom))
+      h('div', { class: 'xyz' }, h('span', {}, 'Turn'), ...rot.map((r) => r.el)), posRow,
+      h('div', { class: 'xyz', title: '1 is as the model was made. Everything that hangs from it grows along.' }, h('span', {}, 'Size'), size.el), h('div', { class: 'row' }, custom))
     const empty = h('p', { class: 'hint' }, 'Click a joint, or the body itself, to select a bone or part. Drag the square handles to move hands and feet.')
     updates.push(() => {
       const n = ed.rig.nodes[ed.selected]
@@ -178,6 +183,7 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
       const e = read(n.rest.q, now('q'))
       ;[e.x, e.y, e.z].forEach((v, i) => rot[i]!.set(Math.round(MathUtils.radToDeg(v) * 10) / 10))
       ed.keyed(ed.selected, 'p').forEach((v, i) => pos[i]!.set(v))
+      size.set(ed.sizeOf(ed.selected))
       const movable = ed.movable(ed.selected)
       const isTip = ed.tipLimb(ed.selected) !== undefined
       posRow.hidden = !movable || isTip

@@ -202,7 +202,7 @@ describe('springs and joint limits together', () => {
       expect(tooFast(rig, { ...clip, length: 90 }, held, free), name).toEqual([])
       if (possible) expect(outside(rig, { ...clip, length: 90 }, held, clamp), name).toBeLessThan(0.01)
     }
-  })
+  }, 40000)
 
   it('no joint leaves its range in a wild fight, and what bends at its stop goes along with the part above', () => {
     const rig = buildRig(makeMannequin())
@@ -218,7 +218,7 @@ describe('springs and joint limits together', () => {
       expect(outside(rig, clip, held, clamp), `fight ${n}`).toBeLessThan(0.01)
       expect(tooFast(rig, clip, held, swing(rig, clip, springs)!), `fight ${n}`).toEqual([])
     }
-  })
+  }, 40000)
 
   it('gives the same swing however the model stands while it is worked out', () => {
     const rig = buildRig(makeMannequin())

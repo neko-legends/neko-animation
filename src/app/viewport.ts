@@ -154,7 +154,26 @@ export class Viewport {
       if (!m.geometry.boundingBox) m.geometry.computeBoundingBox()
       box.union(m.geometry.boundingBox!.clone().applyMatrix4(m.matrixWorld))
     }
+    // The bones of a thing say little about how big it is: a lid is one bone at its hinge.
+    if (this.thing) for (const m of rig.meshes) {
+      m.computeBoundingBox()
+      box.union(m.boundingBox!.clone().applyMatrix4(m.matrixWorld))
+    }
     return box
+  }
+  /** Something with bones that is no body, like a box with a spring in it. */
+  private get thing(): boolean { return !this.ed.rig.machine && this.ed.rig.human.size < 10 }
+  /** The room a thing takes up in its whole animation, so that what pops out of it stays in view. */
+  private roomFor(): Box3 {
+    const { ed } = this
+    const now = this.bounds()
+    if (!this.thing) return now
+    const all = now.clone()
+    const step = Math.max(1, Math.round(ed.clip.length / 24))
+    for (let f = 0; f <= ed.clip.length; f += step) { ed.pose(f); all.union(this.bounds()) }
+    ed.refresh()
+    // One that travels would look tiny.
+    return all.getSize(new Vector3()).length() < 3 * Math.max(ed.rig.height, now.getSize(new Vector3()).length()) ? all : now
   }
   /** Shows or hides the model itself. Hard parts go to another layer, because hiding them would hide what hangs from them. */
   private showBody(on: boolean): void {
@@ -164,8 +183,8 @@ export class Viewport {
   }
   look(from: Look): void {
     const { rig } = this.ed
-    const box = this.bounds()
-    this.aimAt(box.getCenter(new Vector3()), Math.max(rig.height, box.getSize(new Vector3()).length() * (rig.machine ? 0.85 : 0.7)), from)
+    const box = this.roomFor()
+    this.aimAt(box.getCenter(new Vector3()), Math.max(rig.height, box.getSize(new Vector3()).length() * (rig.machine ? 0.85 : this.thing ? 1 : 0.7)), from)
     // This already looks at where the character is now, so following starts from here.
     this.keepUp(false)
   }
@@ -586,7 +605,6 @@ export class Viewport {
     }
     if (e.type === 'pointercancel') return
     const { x, y } = this.aim(e)
-    this.aim(e)
     this.ed.select(this.under(x, y))
   }
   /** What a click here selects. On a machine that is the part you see, not a pivot somewhere behind it. */

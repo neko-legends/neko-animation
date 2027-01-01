@@ -295,6 +295,26 @@ await check('opens the walker, and springs say what they do', async () => {
   assert.ok(back.springs.includes('Turret angle'), JSON.stringify(back.springs))
   await a.use('open', { discard: true })
 })
+await check('opens the pumpkin, lists its springs, and moves and sizes any part of it', async () => {
+  const s = await a.use('open', { character: 'pumpkin', discard: true })
+  assert.deepEqual(s.animations?.map((x) => x.name ?? x), ['Shake', 'Pop', 'Bounce', 'Hide'], JSON.stringify(s))
+  const springs = await a.use('spring', { action: 'list' })
+  assert.deepEqual(springs.map((x) => x.bone).sort(), ['Leaf', 'Left ear', 'Lid', 'Pumpkin', 'Right ear', 'Stem', 'Sway'])
+  for (const name of ['Shake', 'Pop', 'Bounce', 'Hide']) {
+    await a.use('animation', { action: 'open', name })
+    assert.equal((await a.use('spring', { action: 'list' })).find((x) => x.bone === 'Pumpkin').off === true, name === 'Shake' || name === 'Hide', name)
+  }
+  await a.use('animation', { action: 'new', name: 'Mine', length: 30 })
+  const at = async () => (await a.use('bones', { find: 'Pumpkin' }))[0].at[1]
+  const from = await at()
+  const moved = await a.use('move', { frame: 10, bone: 'Pumpkin', by: [0, 0.1, 0] })
+  assert.ok(Math.abs(moved.at[1] - from - 0.1) < 1e-3, JSON.stringify(moved))
+  assert.equal((await a.use('size', { frame: 10, bone: 'Pumpkin', to: 0.5 })).size, 0.5)
+  assert.equal((await a.use('keys', { action: 'list' }))['Pumpkin size'], '0 10')
+  assert.match((await a.use('size', { bone: 'Pumpkin', to: 0 })).error, /more than 0/)
+  await a.use('open', { discard: true })
+  assert.match((await a.use('move', { bone: 'head', by: [0, 0.1, 0] })).error, /Use turn/)
+})
 await a.close()
 
 const win = start([`--user-data-dir=${path.join(tmp, 'profile')}`], 'ignore')

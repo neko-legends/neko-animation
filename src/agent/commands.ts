@@ -250,13 +250,14 @@ export const COMMANDS: Record<string, Command> = {
   },
   open: {
     about: 'Opens a model (GLB, GLTF, VRM, FBX) or a .nekoanim project. A model without bones opens as a machine: each named part works like a bone. With no path, opens a character that comes with the app.', file: 'in', quiet: true,
-    args: { path: PATH, character: one(['mannequin', 'ninja', 'machine'], 'Without path. mannequin (default) is plain. ninja has a sword, fingers, a face and a few animations. machine is a four-legged walker with a turret, springs and two animations.'), discard: yes('Throw away unsaved changes in the open animation.') },
+    args: { path: PATH, character: one(['mannequin', 'ninja', 'machine', 'pumpkin'], 'Without path. mannequin (default) is plain. ninja has a sword, fingers, a face and a few animations. machine is a four-legged walker with a turret, springs and two animations. pumpkin is a game item: a jack-o\'-lantern on a spring in a box, with Shake, Pop, Bounce and Hide.'), discard: yes('Throw away unsaved changes in the open animation.') },
     run: async (app, a) => {
       mayReplace(app.ed, a.discard)
       const [f] = (a.files ?? []) as InFile[]
       if (f && a.character) throw new Error('Give either "path" or "character".')
       if (f) await app.open(f.name, f.data)
       else if (a.character === 'ninja') await app.ed.useNinja(app.view.renderer)
+      else if (a.character === 'pumpkin') await app.ed.usePumpkin(app.view.renderer)
       else if (a.character === 'machine') app.ed.useMachine()
       else app.ed.useMannequin()
       return status(app)
@@ -397,7 +398,7 @@ export const COMMANDS: Record<string, Command> = {
       go(ed, a.frame)
       const i = bone(ed, a.bone ?? 'hips')
       if (ed.tipLimb(i)) throw new Error('Use reach for hands and feet.')
-      if (!ed.movable(i)) throw new Error('Only the hips or a bone at the top of the skeleton can be moved. Use turn for this one.')
+      if (!ed.movable(i)) throw new Error('On a body only the hips or a bone at the top of the skeleton can be moved. Use turn for this one.')
       const o = ed.rig.nodes[i]!.object
       const at = target(ed, i, a)
       widely(ed, a, () => ed.setLocal(i, 'p', (o.parent ? o.parent.worldToLocal(at) : at).toArray()))
@@ -445,6 +446,17 @@ export const COMMANDS: Record<string, Command> = {
       }
       if (a.action === 'set') ed.setJoint(i, newJoint(ed, i, a))
       return { frame: ed.wholeFrame, ...describeJoint(ed, i) }
+    },
+  },
+  size: {
+    about: 'Makes a bone bigger or smaller, with everything that hangs from it, and keys it: something that grows as it pops out of a box, a part that disappears.',
+    args: { frame: FRAME, bone: str('Which bone.'), to: num('1 is as the model was made, 0.5 is half as big. More than 0.'), ...OVER },
+    required: ['bone', 'to'],
+    run: ({ ed }, a) => {
+      go(ed, a.frame)
+      const i = bone(ed, a.bone)
+      widely(ed, a, () => ed.setSize(i, a.to))
+      return { frame: ed.wholeFrame, size: Math.round(ed.sizeOf(i) * 1e4) / 1e4 }
     },
   },
   hand: {

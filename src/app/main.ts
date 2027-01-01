@@ -58,12 +58,13 @@ async function openFile(file: File): Promise<void> {
     document.body.classList.remove('busy')
   }
 }
-async function openNinja(): Promise<void> {
+/** Opens one of the characters that come with the app, and says what to try with it. */
+async function openExample(open: () => void | Promise<void>, tip: () => string): Promise<void> {
   if (!mayReplace()) return
   document.body.classList.add('busy')
   try {
-    await ed.useNinja(view.renderer)
-    toast(`The ninja and ${ed.clips.length} animations. Choose one at the top, then press Space.`)
+    await open()
+    toast(tip())
   } catch (e) {
     say(e)
   } finally {
@@ -165,9 +166,23 @@ function topBar(): void {
     ...([['glb', 'GLB / VRM'], ['glb-live', 'GLB, live springs'], ['fbx', 'FBX'], ['fbx-motion', 'FBX, animation only']] as const).map(([v, t]) => h('option', { value: v }, t)))
   const last = localStorage.getItem('export-format')
   if (last && [...format.options].some((o) => o.value === last)) format.value = last
+  const example = (label: string, about: string, open: () => void | Promise<void>, tip: () => string): HTMLButtonElement =>
+    h('button', { type: 'button', role: 'menuitem', onclick: () => { list.hidePopover(); void openExample(open, tip) } }, h('b', {}, label), h('span', {}, about))
+  const list = h('div', { id: 'examples', popover: 'auto', role: 'menu' },
+    example('Mannequin', 'A plain body to start with', () => ed.useMannequin(), () => 'The mannequin. Click a joint and turn it.'),
+    example('Ninja', 'With a sword and seven animations', () => ed.useNinja(view.renderer), () => `The ninja and ${ed.clips.length} animations. Choose one at the top, then press Space.`),
+    example('Machine', 'A little walker on springs', () => ed.useMachine(), () => 'A walker that swings by itself. Press Space, then try “Fire” at the top.'),
+    example('Pumpkin', 'A game item that pops out of its box', () => ed.usePumpkin(view.renderer), () => 'A jack-o’-lantern on a spring. Press Space, then click its head and change Speed and Bounce.'))
+  const examples = h('button', { type: 'button', title: 'Start with something that comes with the app. All of it is free to use (MIT)' }, 'Examples')
+  examples.popoverTargetElement = list
+  list.addEventListener('beforetoggle', () => {
+    const at = examples.getBoundingClientRect()
+    Object.assign(list.style, { left: `${at.left}px`, top: `${at.bottom + 5}px` })
+  })
+  document.body.append(list)
   $('top').append(
     h('strong', { class: 'brand' }, 'Neko Animator'), pick, more,
-    h('div', { class: 'group' }, b('Open', 'Open a model or a project (Ctrl+O). You can also drop a file anywhere.', () => pick.click()), b('Import', 'Add animations from FBX, GLB or VRM files to this character (Ctrl+I). The files can be made for a different skeleton.', () => more.click()), b('Mannequin', 'Start with the built-in mannequin', () => { if (mayReplace()) ed.useMannequin() }), b('Ninja', 'Start with the ninja, her sword and a few animations. Free to use (MIT)', () => void openNinja()), b('Machine', 'Start with a little walker with a turret, springs and two animations. Free to use (MIT)', () => { if (mayReplace()) { ed.useMachine(); toast('A walker that swings by itself. Press Space, then try “Fire” at the top.') } }), b('Save', 'Save the animation and model as one project file (Ctrl+S)', saveProject)),
+    h('div', { class: 'group' }, b('Open', 'Open a model or a project (Ctrl+O). You can also drop a file anywhere.', () => pick.click()), b('Import', 'Add animations from FBX, GLB or VRM files to this character (Ctrl+I). The files can be made for a different skeleton.', () => more.click()), examples, b('Save', 'Save the animation and model as one project file (Ctrl+S)', saveProject)),
     h('div', { class: 'group' }, undo, redo),
     h('div', { class: 'group' }, clips, name, b('New', 'New empty animation', () => ed.newClip(false)), b('Duplicate', 'Copy this animation', () => ed.newClip(true)), b('Delete', 'Delete this animation', () => ed.deleteClip())),
     h('div', { class: 'space' }),

@@ -275,18 +275,20 @@ export class Editor {
     if (i !== this.selected) this.forgetStops()
     this.selected = i
     // Every part of a machine can do both. Most of them turn.
-    if (i >= 0) this.tool = this.movable(i) && (!this.rig.machine || this.tipLimb(i) || this.jointOf(i)?.kind === 'slider' || (this.clip.tracks[trackId(this.rig.nodes[i]!.key, 'p')] && !this.clip.tracks[trackId(this.rig.nodes[i]!.key, 'q')])) ? 'move' : 'rotate'
+    if (i >= 0) this.tool = this.movable(i) && ((!this.rig.machine && !this.loose(i)) || this.tipLimb(i) || this.jointOf(i)?.kind === 'slider' || (this.clip.tracks[trackId(this.rig.nodes[i]!.key, 'p')] && !this.clip.tracks[trackId(this.rig.nodes[i]!.key, 'q')])) ? 'move' : 'rotate'
     this.emit('select')
   }
   limbOf(i: number): Limb | undefined { return this.limbs.find((l) => l.end === i || l.middle === i || l.upper === i) }
   tipLimb(i: number): Limb | undefined { return this.limbs.find((l) => l.end === i) }
-  /** Can this bone be dragged to a new place (body, or a hand or foot with IK)? */
+  /** A bone of something that is not a body, like a lid or a spring: it may leave its joint. */
+  private loose(i: number): boolean { return this.rig.human.size < 10 && this.rig.nodes[i]!.parent >= 0 }
+  /** Can this bone be dragged to a new place (body, a hand or foot with IK, or any part of a thing)? */
   movable(i: number): boolean {
     if (i < 0) return false
     const limb = this.tipLimb(i)
     if (limb) return this.ikOn(limb.id) || this.pinOf(limb.id) !== undefined
     if (this.doc.joints[this.rig.nodes[i]!.key]?.kind === 'slider') return true
-    return this.rig.nodes[i]!.parent < 0 || this.rig.human.get('center:hips') === i || !(this.rig.nodes[i]!.object as { isBone?: boolean }).isBone
+    return this.rig.nodes[i]!.parent < 0 || this.rig.human.get('center:hips') === i || this.loose(i) || !(this.rig.nodes[i]!.object as { isBone?: boolean }).isBone
   }
   setTool(t: Tool): void { this.tool = t; this.emit('select') }
   setView(change: Partial<Editor['view']>): void { Object.assign(this.view, change); this.emit('view') }
@@ -411,13 +413,24 @@ export class Editor {
     if (channel === 'q') this.commitRotation(i)
     else this.writeWithin([[i, channel]], 'Edit value')
   }
+  /** How big a bone is at this frame, with everything that hangs from it. 1 is as it was made. */
+  sizeOf(i: number): number { return this.keyed(i, 's')[0]! / this.rig.nodes[i]!.rest.s.x }
+  setSize(i: number, size: number): void {
+    if (!(size > 0)) throw new Error('A size has to be more than 0. Use a small one, like 0.01, to make a part disappear.')
+    this.setLocal(i, 's', this.rig.nodes[i]!.rest.s.toArray().map((v) => v * size))
+  }
   resetBone(i: number): void {
     this.poseKeys()
     const n = this.rig.nodes[i]!
     n.object.quaternion.copy(n.rest.q)
     n.object.position.copy(n.rest.p)
-    const moved = this.clip.tracks[trackId(n.key, 'p')] !== undefined || this.pending.has(trackId(n.key, 'p'))
-    this.write(moved ? [[i, 'q'], [i, 'p']] : [[i, 'q']], 'Reset bone')
+    n.object.scale.copy(n.rest.s)
+    this.write([[i, 'q'], ...(['p', 's'] as const).filter((c) => this.changes(i, c)).map((c): [number, Channel] => [i, c])], 'Reset bone')
+  }
+  /** Is there anything about this channel of a bone in this animation, keyed or not keyed yet? */
+  private changes(i: number, c: Channel): boolean {
+    const id = trackId(this.rig.nodes[i]!.key, c)
+    return this.clip.tracks[id] !== undefined || this.pending.has(id)
   }
   setMorph(name: string, value: number): void {
     const id = trackId(name, 'w')
@@ -439,14 +452,14 @@ export class Editor {
   private bodyBones(): number[] {
     const human = [...new Set(this.rig.human.values())]
     const base = human.length >= 10 ? human : this.rig.nodes.map((_, i) => i)
-    const used = this.rig.nodes.flatMap((n, i) => (this.clip.tracks[trackId(n.key, 'q')] || this.clip.tracks[trackId(n.key, 'p')] ? [i] : []))
+    const used = this.rig.nodes.flatMap((n, i) => ((['q', 'p', 's'] as const).some((c) => this.clip.tracks[trackId(n.key, c)]) ? [i] : []))
     return [...new Set([...base, ...used])]
   }
   private withMoves = (bones: readonly number[]): [number, Channel][] =>
     bones.flatMap((i): [number, Channel][] => {
       const n = this.rig.nodes[i]!
-      const moves = this.rig.human.get('center:hips') === i || n.parent < 0 || this.clip.tracks[trackId(n.key, 'p')] || this.pending.has(trackId(n.key, 'p'))
-      return moves ? [[i, 'q'], [i, 'p']] : [[i, 'q']]
+      const moves = this.rig.human.get('center:hips') === i || n.parent < 0 || this.changes(i, 'p')
+      return [[i, 'q'], ...(moves ? [[i, 'p'] as [number, Channel]] : []), ...(this.changes(i, 's') ? [[i, 's'] as [number, Channel]] : [])]
     })
 
   /** Keys the pose you see, for the whole body or only the selected bone. */
@@ -476,7 +489,7 @@ export class Editor {
       if (i === undefined) continue
       const o = this.rig.nodes[i]!.object
       if (channel === 'q') o.quaternion.fromArray(v as number[])
-      else o.position.fromArray(v as number[])
+      else (channel === 'p' ? o.position : o.scale).fromArray(v as number[])
       changes.push([i, channel])
     }
     this.write(changes, 'Paste pose')
@@ -494,6 +507,7 @@ export class Editor {
       const n = this.rig.nodes[i]!
       n.object.quaternion.copy(n.rest.q)
       n.object.position.copy(n.rest.p)
+      n.object.scale.copy(n.rest.s)
     }
     this.write(this.withMoves(bones), 'Reset pose')
   }
@@ -1136,13 +1150,16 @@ export class Editor {
     this.useModel(model, machineState(model.rig))
   }
   /** The ninja that comes with the app, with her sword and a few animations to start from. */
-  async useNinja(renderer: WebGLRenderer): Promise<void> {
+  useNinja(renderer: WebGLRenderer): Promise<void> { return this.useExample('ninja', renderer) }
+  /** The jack-o'-lantern on a spring: a game item with few keys, where springs do the rest. */
+  usePumpkin(renderer: WebGLRenderer): Promise<void> { return this.useExample('pumpkin', renderer) }
+  private async useExample(name: 'ninja' | 'pumpkin', renderer: WebGLRenderer): Promise<void> {
     const [data, moves] = await Promise.all(['glb', 'json'].map(async (type) => {
-      const r = await fetch(`characters/ninja.${type}`)
-      if (!r.ok) throw new Error('The ninja could not be loaded. Check the connection and try again.')
+      const r = await fetch(`characters/${name}.${type}`)
+      if (!r.ok) throw new Error(`The ${name} could not be loaded. Check the connection and try again.`)
       return r.arrayBuffer()
     })) as [ArrayBuffer, ArrayBuffer]
-    await this.restore({ name: 'Ninja.glb', data }, checkState(JSON.parse(new TextDecoder().decode(moves)) as Record<string, unknown>), new Map(), renderer)
+    await this.restore({ name: `${name[0]!.toUpperCase()}${name.slice(1)}.glb`, data }, checkState(JSON.parse(new TextDecoder().decode(moves)) as Record<string, unknown>), new Map(), renderer)
   }
   private useModel(model: LoadedModel, state?: ProjectState, files: PropFiles = new Map()): void {
     this.playing = false
@@ -1234,7 +1251,7 @@ export class Editor {
       for (const [i, x] of notes) rig.nodes[i]!.object.userData.nekoSprings = x
       try {
         const made = (await new GLTFExporter().parseAsync(rig.root, { binary: true, trs: true, animations, onlyVisible: false })) as ArrayBuffer
-        return { data: rests.some((x) => x.length) ? noteAnimations(made, new Map(clips.map((c, k) => [c.name, { nekoSpringsOff: rests[k]! }]))) : made, ext: 'glb', lossless: false, skippedPictures: 0 }
+        return { data: rests.some((x) => x.length) ? noteAnimations(made, new Map(clips.flatMap((c, k) => (rests[k]!.length ? [[c.name, { nekoSpringsOff: rests[k]! }] as const] : [])))) : made, ext: 'glb', lossless: false, skippedPictures: 0 }
       } finally {
         for (const i of notes.keys()) delete rig.nodes[i]!.object.userData.nekoSprings
         rig.root.scale.copy(scale)

@@ -71,6 +71,10 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .play { min-width: 40px; }
 .wanted { background: var(--accent); color: var(--bg); }
 .menu { max-width: 88px; }
+#examples { position: fixed; inset: auto; margin: 0; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: inherit; box-shadow: 0 12px 32px #0009; }
+#examples button { display: grid; grid-template-columns: 92px auto; justify-content: start; width: 100%; padding: 8px 10px; border-color: transparent; background: none; text-align: left; }
+#examples button:hover, #examples button:focus-visible { background: var(--accent); color: var(--bg); }
+#examples button:not(:hover, :focus-visible) span { color: var(--dim); }
 .tween select { width: 148px; }
 .tween input { width: 104px; }
 

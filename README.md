@@ -27,7 +27,7 @@ If a bent arm or leg looks wrong on your character, compare it with a picture th
 ## What it does
 
 - **Opens your character:** GLB, GLTF (single file), VRM and FBX. Drop the file on the window. There is also a plain mannequin to start with.
-- **Comes with a free ninja.** Press **Ninja** and you have a finished character with fingers, a face, a sword and seven animations to play, change or learn from: Idle, Walk, Run, Slash, Backflip, Count to five and Greeting. She is yours to use too, see [Free ninja and sword](#free-ninja-and-sword).
+- **Comes with a free ninja.** Press **Examples**, then **Ninja**, and you have a finished character with fingers, a face, a sword and seven animations to play, change or learn from: Idle, Walk, Run, Slash, Backflip, Count to five and Greeting. She is yours to use too, see [Free ninja and sword](#free-ninja-and-sword).
 - **Finds the arms and legs by itself** from the bone names used by Mixamo, Blender/Rigify, Unreal, VRoid, 3ds Max Biped and VRM.
 - **IK you can switch on or off for each hand and foot.** Drag the hand and the arm follows. Drag the knee or elbow to swing it. Any other bone can become an IK limb too, for tails, wings and animal legs.
 - **Joints that bend the right way.** Pull a hand or foot anywhere: knees and elbows never fold backwards, and necks and wrists do not twist round. Select a joint and an arc or cone in the view shows how far it goes; it turns red at the stop. Type 200 for a knee and it stops at 160, and the panel says so. A hand that cannot get somewhere stops as near as a real arm would. Want the impossible? Switch off **Keep joints natural**.
@@ -43,7 +43,8 @@ If a bent arm or leg looks wrong on your character, compare it with a picture th
 - **Imports animations from other files onto your character.** Press Import or drop FBX, GLB or VRM files on the window, many at once if you like. They can be made for a different skeleton: other bone names (Mixamo, 3ds Max Biped, Unreal, Rigify and more), other proportions, arms out or down when built. Standing feet stay standing, and hands that hold one handle stay together. Then edit them like your own.
 - **Props:** put the built-in sword, or your own GLB or FBX model, in a hand or on any bone, and close the fingers around it. It is exported with the character.
 - **Springs.** Select a turret, an antenna, a tail or a body and press **Add spring**: it swings after every move and comes to rest, in every animation, and your keys stay as they are. **Speed** is how many swings it makes each second, **Bounce** how long it swings on, **Amount** how far. A pinned foot holds still while the body above it bounces, and a springy knee, lid or barrel stops where its joint stops. The swing is part of every export, or **Bake to keys** turns it into keys you can edit.
-- **Machines without bones.** A GLB or FBX made of separate parts opens as a machine: click any part to turn it, move it, key it or give it a spring, and export into the same file. Press **Machine** for a little walker with a turret, its springs and two animations. It is made in code and free to use (MIT).
+- **Machines without bones.** A GLB or FBX made of separate parts opens as a machine: click any part to turn it, move it, key it or give it a spring, and export into the same file. Press **Examples**, then **Machine**, for a little walker with a turret, its springs and two animations. It is made in code and free to use (MIT).
+- **Things, not only bodies.** A chest, a trap or a toy with a few bones: move, turn and **size** any part of it, and key it. Press **Examples**, then **Pumpkin**, for a jack-o'-lantern that pops out of its box on a brass coil: a finished game item made with a few keys and seven springs. See [Free pumpkin](#free-pumpkin-a-springy-game-item).
 - **Action tools for fights and stunts.** Hold Shift and drag along the ruler to choose frames, then use the Action panel:
   - **Spin or flip:** the whole body goes round or over, also on a tilted circle, while arms and legs keep doing what they do.
   - **Speed**, and **Pause on a hit**, so a hit has weight.
@@ -160,9 +161,36 @@ You may use them in anything, also in games you sell. Keep the copyright and lic
 | [`public/characters/sword.glb`](public/characters/sword.glb) | The sword, in metres, held at its zero point with the blade up |
 | [`public/characters/ninja.json`](public/characters/ninja.json) | Her seven animations as editable keys and pins |
 
-For a file with the animations inside, press **Ninja** and then **Export**: GLB or FBX. Walk and Run stay on the spot, so your game moves her.
+For a file with the animations inside, press **Examples**, **Ninja** and then **Export**: GLB or FBX. Walk and Run stay on the spot, so your game moves her.
 
 All animations are made with the app's own commands in `scripts/ninja-moves.mjs`, which is also a good example of how to build a move from a few poses.
+
+## Free pumpkin, a springy game item
+
+A cat-eared jack-o'-lantern on a spring, in a purple box with brass corners. Use it in anything, also in games you sell, on the same terms as the ninja (MIT).
+
+| File | What it is |
+| --- | --- |
+| [`public/characters/pumpkin.glb`](public/characters/pumpkin.glb) | The model in metres: 8,622 triangles, 9 bones, one mesh with one material, one set of 2K textures (colour, glow, normal, roughness and metal) |
+| [`public/characters/pumpkin.json`](public/characters/pumpkin.json) | Its animations as editable keys, its springs, and the hinge of its lid |
+
+- **Shake** (loop): something in the closed box wants out.
+- **Pop** (once): the lid flies open and the pumpkin shoots up, sways and comes to rest.
+- **Bounce** (loop): it waits to be picked up.
+- **Hide** (once): back into the box, and the lid falls shut.
+
+Each one starts where the one before it ends, so a game can play them in that order without blending. For a file with the animations baked in, press **Examples**, **Pumpkin** and then **Export**: every instance then plays plain bone keys, with no springs to work out. An FBX stores simple materials only, so connect the glow and the roughness again in your engine.
+
+### Make your own springy item
+
+1. **Model it with a few bones.** One for each part that moves, with its zero point where it turns: a lid at its hinge, a coil at its foot, the thing on top at the end of the coil. Give every ring of a coil one weight, from 0 at the foot to 1 at the top, and it stretches without getting thinner. In an FBX for Blender, do not let a bone that moves start exactly at the tip of the one above it: Blender joins the two and the move is lost. A millimetre beside it is enough.
+2. **Set a few keys.** Only where things are: shut, open, in, out. Use **Size** if something has to fit in a box and grow when it is out.
+3. **Add springs.** Select the part on top and press **Add spring** for its place, and the foot of the coil for its angle. A straight push does not make anything sway, so key a small tilt at the start as well. Ears and leaves get small, quick springs.
+4. **Tell it where a lid or a door stops.** Select it, choose **Hinge** under Joints, and take both ends from the pose on screen. However hard it bounces, it stops there.
+5. **Look at it frame by frame.** The spring decides where a part is, not the key. If two parts would go through each other, switch the spring off in that animation and key it there. Leave time at the end for it to come to rest.
+6. **Export.** The springs are baked into the keys of the file.
+
+Everything in the pumpkin is made by scripts in this repository: [`scripts/pumpkin`](scripts/pumpkin) builds and paints the model, and `scripts/pumpkin-moves.mjs` makes the animations with the same commands an assistant has.
 
 ## Development
 
@@ -182,4 +210,4 @@ npm run dist      # release/Neko-Animation_<version>_amd64.AppImage
 
 ## Licence
 
-MIT, and that covers everything in this repository: the app, the mannequin, the ninja, her animations and the sword.
+MIT, and that covers everything in this repository: the app, the mannequin, the ninja, her animations, the sword, the walker and the pumpkin.
