@@ -343,6 +343,7 @@ function follow(rig: Rig, clip: Clip, piece: Making, goal: Path, own: Path, firs
       if (run(true)) break
       // By now every start is forgotten. What bounces off its stops differently each time gets a little less bounce.
       if (laps * n < Math.min(6000, 3 * n + (10 * clip.fps) / (damping(bounce) * 2 * Math.PI * speed))) continue
+      if (bounce < 0.01) break
       laps = 0
       bounce *= 0.8
       ;[a, b, c, d] = coast(speed, bounce, 1 / clip.fps)

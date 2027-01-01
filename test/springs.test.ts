@@ -304,6 +304,18 @@ describe('springs', () => {
     expect(y.slice(at, at + 20).filter((x) => x > 4.99).length).toBeLessThan(12)
   })
 
+  it('comes to an end even against a stop that is somewhere else every time', () => {
+    const rig = buildRig(makeMannequin())
+    const hips = rig.nodes[rig.human.get('center:hips')!]!
+    const at = (y: number): number[] => hips.rest.p.clone().add(new Vector3(0, y, 0)).toArray()
+    const clip: Clip = { ...emptyClip('Hop', 60, 60), loop: true, tracks: { [`${hips.key}|p`]: [0, 20, 60].map((f) => ({ f, v: at(f === 20 ? 0.2 : 0), e: 'auto' as const })) } }
+    let [seed, asked] = [5, 0]
+    const anywhere = () => (_: Quaternion, p: Vector3): boolean => { asked++; seed = (seed * 16807) % 2147483647; p.fromArray(at(seed / 2147483647)); return true }
+    const motion = swing(rig, clip, [{ id: 'a', node: hips.key, kind: 'move', speed: 3, bounce: 1, amount: 1, chain: false }], [], anywhere)!
+    expect([...motion.pieces[0]!.x].every(Number.isFinite)).toBe(true)
+    expect(asked).toBeLessThan(100000)
+  }, 20000)
+
   it('goes the short way from frame to frame, also for a part that was flung right round', () => {
     const root = new Group()
     const part = new Group()
