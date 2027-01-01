@@ -1,4 +1,5 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { checkJoint, type JointLimit } from './limits'
 import { BUILT_IN, type Prop } from './props'
 import { checkSpring, type Spring } from './springs'
 import { EASES, type Clip, type ClipPicture, type Ease, type Hold, type Pin, type Track } from './types'
@@ -13,6 +14,10 @@ export interface ProjectState {
   readonly props: readonly Prop[]
   /** Older projects have none. */
   readonly springs?: readonly Spring[]
+  /** Joints keep to how far they go. */
+  readonly natural: boolean
+  /** What the person changed about joints, by the key of the bone. */
+  readonly joints: Readonly<Record<string, JointLimit>>
 }
 
 /** Models of props and pictures to pose from, by the name their `source` uses. Names of pictures start with this. */
@@ -43,13 +48,13 @@ export function unpackProject(file: Uint8Array): { state: ProjectState; model: M
   try {
     parts = unzipSync(file)
   } catch {
-    throw new Error('This is not a Neko Animation project, or the file is damaged.')
+    throw new Error('This is not a Neko Animator project, or the file is damaged.')
   }
   const text = parts['project.json']
-  if (!text) throw new Error('This is not a Neko Animation project.')
+  if (!text) throw new Error('This is not a Neko Animator project.')
   const raw = JSON.parse(strFromU8(text)) as Record<string, unknown>
-  if (raw.format !== 'neko-animation') throw new Error('This is not a Neko Animation project.')
-  if (typeof raw.version !== 'number' || raw.version > VERSION) throw new Error('This project was made with a newer Neko Animation. Please update the app.')
+  if (raw.format !== 'neko-animation') throw new Error('This is not a Neko Animator project.')
+  if (typeof raw.version !== 'number' || raw.version > VERSION) throw new Error('This project was made with a newer Neko Animator. Please update the app.')
   const model = raw.model as { name?: unknown; builtIn?: unknown } | undefined
   const data = parts['model.bin']
   if (!data && !model?.builtIn) throw new Error('The model is missing from this project file.')
@@ -80,6 +85,8 @@ export function checkState(raw: Record<string, unknown>): ProjectState {
       return [{ id: typeof p.id === 'string' ? p.id : `prop-${i}`, name: String(p.name ?? 'Prop'), bone: p.bone, source: p.source, at: p.at as Prop['at'], turn: p.turn as Prop['turn'], size: Math.max(1e-4, num(p.size, 1)) }]
     }),
     ...(Array.isArray(raw.springs) ? { springs: (raw.springs as unknown[]).flatMap((x) => checkSpring(x) ?? []) } : {}),
+    natural: raw.natural !== false,
+    joints: Object.fromEntries(Object.entries((raw.joints ?? {}) as Record<string, unknown>).flatMap(([key, j]) => { const good = checkJoint(j); return good ? [[key, good]] : [] })),
   }
 }
 

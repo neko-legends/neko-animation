@@ -286,12 +286,12 @@ describe('springs', () => {
     const rig = tank()
     const clip = clipOf(60, 3, { 'Turret|q': (t) => about(Y, 60 * smooth((t - 0.2) / 0.2)) })
     const i = rig.byKey.get('Turret')!
-    const clamp = (node: number, q: Quaternion): boolean => {
+    const clamp = (node: number) => (node !== i ? undefined : (q: Quaternion): boolean => {
       const a = 2 * Math.atan2(q.y, q.w)
-      if (node !== i || a <= 65 * DEG) return false
+      if (a <= 65 * DEG) return false
       q.setFromAxisAngle(Y, 65 * DEG)
       return true
-    }
+    })
     const free = swing(rig, clip, [spring('Turret', { bounce: 0.8 })])
     const held = swing(rig, clip, [spring('Turret', { bounce: 0.8 })], [], clamp)
     const top = (m: Motion | undefined): number => Math.max(...Array.from({ length: 181 }, (_, f) => off(m, rig, 'Turret', f).y)) / DEG
@@ -302,6 +302,22 @@ describe('springs', () => {
     const y = Array.from({ length: 181 }, (_, f) => off(held, rig, 'Turret', f).y / DEG)
     const at = y.findIndex((x) => x > 4.99)
     expect(y.slice(at, at + 20).filter((x) => x > 4.99).length).toBeLessThan(12)
+  })
+
+  it('goes the short way from frame to frame, also for a part that was flung right round', () => {
+    const root = new Group()
+    const part = new Group()
+    part.name = 'Part'
+    root.add(part)
+    part.add(new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial()))
+    const rig = buildRig(root)
+    const node = rig.byKey.get('Part')!
+    // 170 degrees, then the same as -170 and as 550.
+    const x = new Float64Array([170, 0, 0, -170, 0, 0, 550, 0, 0].map((d) => (d * Math.PI) / 180))
+    const motion: Motion = { length: 2, pieces: [{ spring: { id: 'a', node: 'Part', kind: 'turn', speed: 2, bounce: 0.5, amount: 1, chain: false }, node, parent: undefined, depth: 0, above: new Set(), x }] }
+    const clip: Clip = { ...emptyClip('Round', 30, 2), loop: false }
+    const angle = (f: number): number => { applyPose(rig, clip, f, { springs: motion }); return (rig.nodes[node]!.object.quaternion.angleTo(new Quaternion()) * 180) / Math.PI }
+    expect([0, 0.5, 1, 1.5, 2].map((f) => Math.round(angle(f)))).toEqual([170, 180, 170, 170, 170])
   })
 
   it('swings the right way in a part that is mirrored', () => {

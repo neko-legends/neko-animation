@@ -1,4 +1,4 @@
-// Lets an AI assistant work in Neko Animation: over MCP, or one command at a time. If the app is open
+// Lets an AI assistant work in Neko Animator: over MCP, or one command at a time. If the app is open
 // it works in that window, where you can watch. Otherwise it gets a hidden window of its own.
 import fs from 'node:fs'
 import net from 'node:net'
@@ -15,7 +15,7 @@ export function makeRunner(win, ipcMain) {
   const waiting = new Map()
   let count = 0
   const ready = new Promise((done, fail) => {
-    const slow = setTimeout(() => fail(new Error('Neko Animation did not start. It needs WebGL 2.')), 40000)
+    const slow = setTimeout(() => fail(new Error('Neko Animator did not start. It needs WebGL 2.')), 40000)
     ipcMain.on('agent-ready', (e) => { if (e.sender === win.webContents) { clearTimeout(slow); done() } })
   })
   ready.catch(() => undefined)
@@ -119,7 +119,7 @@ export async function connect() {
   })
   socket.on('error', () => undefined).on('close', () => {
     open = undefined
-    for (const done of waiting.values()) done({ error: 'The Neko Animation window was closed.' })
+    for (const done of waiting.values()) done({ error: 'The Neko Animator window was closed.' })
   })
   const send = (m) => new Promise((done) => {
     waiting.set(++count, done)
@@ -141,7 +141,7 @@ export function readCall([name, json]) {
   }
 }
 
-const HOW = `Neko Animation makes animations for rigged 3D characters. Start with status. A good order:
+const HOW = `Neko Animator makes animations for rigged 3D characters. Start with status. A good order:
 1. open the model, then animation {action: "new", name, length, fps}.
 2. pin the feet that stay on the floor, using "at" for a wider stance, and only then lower or move the body.
 3. Block the main poses with batch (move for the hips, turn for spine and head, reach for hands and feet with bend for elbows and knees, hand for fingers, face for expressions).

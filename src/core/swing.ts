@@ -8,15 +8,21 @@ import { turnInside } from './ik'
 import { tolerance } from './moves'
 import { applyPose, resetPose, restValue } from './pose'
 import type { Limb, Rig } from './rig'
-import { coast, kick, turnBetween, type Q4, type V3 } from './spring-step'
+import { coast, damping, kick, turnBetween, type Q4, type V3 } from './spring-step'
 import { activeSprings, fromTurn, type Motion, type Piece, type Spring } from './springs'
 import { trackId, type Channel, type Clip, type Key } from './types'
 
 /** Moves a part's own turn and place to the nearest ones allowed, and says whether they were outside. */
-export type Clamp = (node: number, q: Quaternion, p: Vector3) => boolean
+export type Hold = (q: Quaternion, p: Vector3) => boolean
+/** What holds a part that swings in its angle or its place. Undefined when nothing does. */
+export type Clamp = (node: number, kind: Spring['kind']) => Hold | undefined
 
 /** Each piece of a tail is this much slower than the one before, so it bends in a curve. */
 export const SLOWER = 0.94
+/** A held joint is led to where its swing wants it in steps of this many radians. */
+const STEP = 0.15
+/** Keys that go this much too far, in radians, are no pose of a body any more. */
+const FAR = 0.2
 
 // ---------- where the weight of a part is ----------
 
@@ -141,6 +147,9 @@ const at4 = (v: Float64Array, f: number): Q4 => [v[f * 4]!, v[f * 4 + 1]!, v[f *
 
 // ---------- the swing ----------
 
+/** A piece in the making. What its stops did to its place and speed at each frame (3 + 3) is there for what hangs from it. */
+interface Making extends Piece { readonly parent: Making | undefined; readonly v: Float64Array; stopped?: Float64Array }
+
 /** A spring still counts as swinging above this: a third of a degree, or a twentieth of a percent of the model's size. */
 const quiet = (rig: Rig, kind: Spring['kind']): number => (kind === 'turn' ? 0.3 * (Math.PI / 180) : rig.height * 0.0005)
 
@@ -221,7 +230,7 @@ export function swing(rig: Rig, clip: Clip, springs: readonly Spring[], limbs: r
     // While an animation goes round, the whole body may have turned. The swing goes on from there.
     const lap = clip.loop ? turned(rig, clip, root, local, frames) : undefined
     const goals = new Map<number, Path>()
-    const made = new Map<number, Piece>()
+    const made = new Map<number, Making>()
     for (const i of members) {
       const n = rig.nodes[i]!
       let goal = start
@@ -233,7 +242,7 @@ export function swing(rig: Rig, clip: Clip, springs: readonly Spring[], limbs: r
       goals.set(i, goal)
       const parent = i === root ? undefined : made.get(n.parent)
       const depth = parent ? parent.depth + 1 : 0
-      const piece: Piece = { spring, node: i, parent, depth, above: above(i), x: new Float64Array(3 * frames) }
+      const piece: Making = { spring, node: i, parent, depth, above: above(i), x: new Float64Array(3 * frames), v: new Float64Array(3 * frames) }
       follow(rig, clip, piece, goal, local(n.object), start, weights[root], lap, clamp)
       made.set(i, piece)
     }
@@ -260,10 +269,10 @@ function turned(rig: Rig, clip: Clip, i: number, local: (o: Object3D) => Path, f
  * chain as a whole, from where it is fixed (`first`): the pivot of a last short piece travels far, and by
  * itself it would be thrown round and round.
  */
-function follow(rig: Rig, clip: Clip, piece: Piece, goal: Path, own: Path, first: Path, body: Body | undefined, lap: Quaternion | undefined, clamp: Clamp | undefined): void {
+function follow(rig: Rig, clip: Clip, piece: Making, goal: Path, own: Path, first: Path, body: Body | undefined, lap: Quaternion | undefined, clamp: Clamp | undefined): void {
   const { spring } = piece
   const n = clip.length
-  if (!goal.moves && !first.moves && !clamp) return
+  if (!goal.moves && !first.moves) return
   const back = lap?.clone().invert()
   const q = angles(goal, n + 1)
   // A part that is moved goes by its own place.
@@ -287,39 +296,56 @@ function follow(rig: Rig, clip: Clip, piece: Piece, goal: Path, own: Path, first
     push.set(kick(spring.kind, [w[f]![0] - w0[0], w[f]![1] - w0[1], w[f]![2] - w0[2]], [u[f]![0] - u0[0], u[f]![1] - u0[1], u[f]![2] - u0[2]], arm, body?.spread), f * 3)
   }
   const speed = spring.speed * SLOWER ** piece.depth
-  const [a, b, c, d] = coast(speed, spring.bounce, 1 / clip.fps)
+  let { bounce } = spring
+  let [a, b, c, d] = coast(speed, bounce, 1 / clip.fps)
   const s = new Float64Array(6)
-  const stop = clamp && stopper(piece, goal, own, clamp)
+  const hold = clamp?.(piece.node, spring.kind)
+  const stop = hold && stopper(piece, goal, own, hold)
+  const above = piece.parent?.stopped
+  const mine = stop || above ? (piece.stopped = new Float64Array(6 * (n + 1))) : undefined
+  const hardly = quiet(rig, spring.kind) * 0.01
   let touched = false
-  const run = (): void => {
-    if (stop?.(0, s)) touched = true
-    piece.x.set(s.subarray(0, 3), 0)
-    for (let f = 0; f < n; f++) {
-      for (let k = 0; k < 3; k++) {
-        const v = s[k + 3]! + push[f * 3 + k]!
+  /** Goes through the animation once. Going `again`, it ends as soon as it comes along like the time before, and says so. */
+  const run = (again = false): boolean => {
+    let same = 0
+    for (let f = 0; f <= n; f++) {
+      for (let k = 0; f > 0 && k < 3; k++) {
+        const v = s[k + 3]! + push[(f - 1) * 3 + k]!
         const x = s[k]!
         s[k] = a * x + b * v
         s[k + 3] = c * x + d * v
       }
-      if (stop?.(f + 1, s)) touched = true
-      piece.x.set(s.subarray(0, 3), (f + 1) * 3)
+      if (mine) {
+        mine.set(s, f * 6)
+        // Whatever stops the part above stops this one along with it.
+        if (above) for (let k = 0; k < 6; k++) s[k]! += above[f * 6 + k]!
+        if (stop?.(f, s)) touched = true
+        for (let k = 0; k < 6; k++) mine[f * 6 + k] = s[k]! - mine[f * 6 + k]!
+      }
+      same = again && Math.hypot(s[0]! - piece.x[f * 3]!, s[1]! - piece.x[f * 3 + 1]!, s[2]! - piece.x[f * 3 + 2]!) < hardly ? same + 1 : 0
+      piece.x.set(s.subarray(0, 3), f * 3)
+      piece.v.set(s.subarray(3), f * 3)
+      // In the same place twice in a row is at the same speed too, and then the rest is there already.
+      if (same > 1) return true
     }
+    return false
   }
   run()
   if (back) {
     // One lap turns a start into an end by a fixed rule, so the start that comes out where it began can be
-    // solved for. Against a stop there is no such rule, and it runs until it repeats.
+    // solved for. Against a stop there is no such rule, and it goes round until it repeats.
     if (!touched) {
-      s.set(settle(s, coast(speed, spring.bounce, n / clip.fps), lap!))
+      s.set(settle(s, coast(speed, bounce, n / clip.fps), lap!))
       run()
     }
-    for (let lapNo = 0; touched && lapNo < 200; lapNo++) {
-      const start = [new Vector3().fromArray(s, 0).applyQuaternion(back), new Vector3().fromArray(s, 3).applyQuaternion(back)] as const
-      const was = piece.x.slice(0, 3)
-      start[0].toArray(s, 0)
-      start[1].toArray(s, 3)
-      run()
-      if (was.every((x, k) => Math.abs(x - piece.x[k]!) < quiet(rig, spring.kind) * 0.01)) break
+    for (let laps = 1; touched; laps++) {
+      for (const k of [0, 3]) new Vector3().fromArray(s, k).applyQuaternion(back).toArray(s, k)
+      if (run(true)) break
+      // By now every start is forgotten. What bounces off its stops differently each time gets a little less bounce.
+      if (laps * n < Math.min(6000, 3 * n + (10 * clip.fps) / (damping(bounce) * 2 * Math.PI * speed))) continue
+      laps = 0
+      bounce *= 0.8
+      ;[a, b, c, d] = coast(speed, bounce, 1 / clip.fps)
     }
   }
   if (spring.amount !== 1) for (let k = 0; k < piece.x.length; k++) piece.x[k]! *= spring.amount
@@ -347,45 +373,93 @@ function settle(end: Float64Array, [a, b, c, d]: readonly [number, number, numbe
   return rows.map((row, k) => row[6]! / row[k]!)
 }
 
-/** Keeps a piece inside what `clamp` allows, and takes away the speed that pushes further out. */
-function stopper(piece: Piece, goal: Path, own: Path, clamp: Clamp): (f: number, s: Float64Array) => boolean {
+/**
+ * Keeps a piece inside what its joint allows, and takes away the speed that pushes further out. Only the
+ * swing is held, never the keys: where they go too far themselves, it may go just as far, but not further.
+ */
+function stopper(piece: Making, goal: Path, own: Path, hold: Hold): (f: number, s: Float64Array) => boolean {
   const { amount, kind } = piece.spring
   const scale = Math.max(amount, 1e-6)
-  const [g, keyed] = [new Matrix4(), new Matrix4()]
-  const [p, q, was] = [new Vector3(), new Quaternion(), new Vector3()]
+  const [up, inside, spun] = [new Matrix4(), new Matrix4(), new Matrix4()]
+  const [p, x, before] = [new Vector3(), new Vector3(), new Vector3()]
+  const [q, base, turn] = [new Quaternion(), new Quaternion(), new Quaternion()]
+  const keyed = (f: number): void => { inside.fromArray(own.m, f * 16).decompose(p, q, sca); inside.invert() }
+  if (!own.moves) keyed(0)
+  /** How much of the way out is no further than the keys go in that direction. */
+  const room = (out: Vector3, keys: Vector3): number => Math.min(1, Math.max(0, out.dot(keys)) / Math.max(out.lengthSq(), 1e-24))
+  /** The joint's own turn on the frame before. */
+  const was = new Quaternion()
   return (f, s) => {
-    g.fromArray(goal.m, goal.moves ? f * 16 : 0)
-    keyed.fromArray(own.m, own.moves ? f * 16 : 0).decompose(p, q, sca)
-    const x = new Vector3().fromArray(s, 0).multiplyScalar(scale)
+    if (own.moves) keyed(f)
+    x.fromArray(s, 0).multiplyScalar(scale)
     // The part above, where the same spring has taken it.
-    const before = piece.parent ? new Vector3().fromArray(piece.parent.x, f * 3) : new Vector3()
-    const up = g.clone().multiply(keyed.clone().invert()).setPosition(0, 0, 0)
+    if (piece.parent) before.fromArray(piece.parent.x, f * 3)
+    up.fromArray(goal.m, goal.moves ? f * 16 : 0).multiply(inside).setPosition(0, 0, 0)
     let near: Vector3
     if (kind === 'turn') {
-      const base = fromTurn(before)
-      up.premultiply(new Matrix4().makeRotationFromQuaternion(base))
-      const turn = fromTurn(x).multiply(base.clone().invert())
-      q.premultiply(turnInside(up, turn)).normalize()
-      const free = q.clone()
-      if (!clamp(piece.node, q, p)) return false
-      const back = turnInside(up.clone().invert(), q.clone().multiply(free.invert()))
+      up.premultiply(spun.makeRotationFromQuaternion(fromTurn(before, base)))
+      const free = turnInside(up, fromTurn(x, turn).multiply(base.invert())).multiply(q).normalize()
+      const kept = free.clone()
+      if (!hold(kept, p)) { was.copy(free); return false }
+      const far = Math.max(was.angleTo(free), STEP)
+      const flips = f > 0 && was.angleTo(kept) > far
+      /** Keys that came back into the range may have left it outside. */
+      const left = flips && hold(was.clone(), p)
+      if (flips && !left) {
+        // A fast swing went past the middle of the back, where the other side is nearer. It stays on the side it came from.
+        kept.copy(was)
+        for (let k = Math.ceil(far / STEP); k > 0; k--) {
+          const next = kept.clone().rotateTowards(free, STEP)
+          hold(next, p)
+          if (next.angleTo(kept) > STEP * 2) break
+          kept.copy(next)
+        }
+      }
+      const keys = q.clone()
+      const broken = hold(keys, p)
+      if (broken) {
+        const [out, over] = [apart(kept, free), apart(keys, q)]
+        kept.premultiply(fromTurn(out.multiplyScalar(room(out, over))))
+        const [now, wanted] = [was.angleTo(q), free.angleTo(q)]
+        // Keys that are far out may have a limit in between. That must not keep it from coming back to them.
+        if (f && wanted < now) { if (over.length() > FAR && now - kept.angleTo(q) < (now - wanted) / 10) kept.copy(free) }
+        // Nor may it be thrown from them into the range: it would never come to rest.
+        else if (wanted < free.angleTo(kept)) kept.copy(q)
+      }
+      // From outside it is led in, no faster than it swings.
+      if (f && (left || broken)) kept.copy(was.rotateTowards(kept, far))
+      was.copy(kept)
+      if (kept.angleTo(free) < 1e-6) return false
+      const back = turnInside(up.clone().invert(), kept.multiply(free.invert()))
       near = new Vector3(...turnBetween([0, 0, 0, 1], back.multiply(fromTurn(x)).toArray() as unknown as Q4))
+      // That is the short way round. Flung further than half round, it goes on counting from where it was.
+      const size = near.length()
+      if (size > 1e-6) near.multiplyScalar(1 + (2 * Math.PI * Math.round((x.dot(near) / size - size) / (2 * Math.PI))) / size)
     } else {
-      was.copy(p)
-      p.add(x.clone().sub(before).applyMatrix4(up.clone().invert()))
-      if (!clamp(piece.node, q, p)) return false
-      near = p.clone().sub(was).applyMatrix4(up).add(before)
+      const free = p.clone().add(x.clone().sub(before).applyMatrix4(up.clone().invert()))
+      const kept = free.clone()
+      if (!hold(q, kept)) return false
+      const keys = p.clone()
+      const over = hold(q, keys) ? p.clone().sub(keys) : new Vector3()
+      const out = free.clone().sub(kept)
+      const k = room(out, over)
+      if (k > 1 - 1e-9) return false
+      near = kept.addScaledVector(out, k).sub(p).applyMatrix4(up).add(before)
     }
     const out = x.sub(near)
     if (out.length() > 1e-9) {
       out.normalize()
       const v = new Vector3().fromArray(s, 3)
-      v.addScaledVector(out, -Math.max(0, v.dot(out))).toArray(s, 3)
+      // The stop of a joint moves along with the part above.
+      const along = piece.parent ? out.dot(before.fromArray(piece.parent.v, f * 3)) : 0
+      v.addScaledVector(out, -Math.max(0, v.dot(out) - along)).toArray(s, 3)
     }
     near.divideScalar(scale).toArray(s, 0)
     return true
   }
 }
+
+const apart = (a: Quaternion, b: Quaternion): Vector3 => new Vector3(...turnBetween(a.toArray() as unknown as Q4, b.toArray() as unknown as Q4))
 
 // ---------- what came out ----------
 

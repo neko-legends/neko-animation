@@ -81,7 +81,7 @@ export function borrowRest(rig: Rig, other: Rig, rest: Rest): Rest | undefined {
 }
 
 /** Turns [left, up, forward] into the directions this skeleton was built in. */
-function facing(rig: Rig, rest: Rest): Quaternion | undefined {
+export function facing(rig: Rig, rest: Rest): Quaternion | undefined {
   const at = (slot: HumanSlot): Vector3 | undefined => { const i = rig.human.get(slot); return i === undefined ? undefined : rest.p[i] }
   const [hips, l, r] = [at('center:hips'), at('left:upperLeg'), at('right:upperLeg')]
   const top = at('center:head') ?? at('center:neck') ?? at('center:spine2') ?? at('center:spine1')

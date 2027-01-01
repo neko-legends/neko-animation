@@ -720,6 +720,7 @@ export class Viewport {
     if (!ed.view.bones) return
     const joints = this.joints()
     const byIndex = new Map(joints.map((j) => [j.i, j]))
+    this.drawJoints(ctx, colors)
     ctx.lineCap = 'round'
     const quiet = ed.playing ? 0.35 : 0.75
     for (const j of joints) {
@@ -749,7 +750,7 @@ export class Viewport {
       if (!j.tip) continue
       const pinned = ed.pinOf(j.tip.id) !== undefined
       const ik = ed.ikOn(j.tip.id)
-      const color = ed.missed.includes(j.tip.id) ? colors.bad : j.tip.side === 'right' ? colors.right : j.tip.side === 'left' ? colors.left : colors.accent
+      const color = ed.missed.includes(j.tip.id) || ed.short === j.tip.id ? colors.bad : j.tip.side === 'right' ? colors.right : j.tip.side === 'left' ? colors.left : colors.accent
       const s = j.i === ed.selected || j.i === this.hover ? 9 : 7.5
       ctx.globalAlpha = ed.playing ? 0.6 : 1
       ctx.lineWidth = j.i === ed.selected ? 3 : 2
@@ -772,6 +773,43 @@ export class Viewport {
     ctx.globalAlpha = 1
     const h = byIndex.get(this.hover)
     if (h) this.drawLabel(ctx, h.x, h.y, h.tip?.label ?? ed.rig.nodes[h.i]!.label)
+  }
+  /** How far the selected joint goes, and any joint that just held a change back. */
+  private drawJoints(ctx: CanvasRenderingContext2D, colors: { accent: string; bad: string }): void {
+    const { ed } = this
+    const { rig, limits } = ed
+    if (ed.playing || !limits.on) return
+    for (const i of new Set([ed.selected, ...ed.stopped.map((s) => s.node)])) {
+      if (i < 0 || !limits.has(i)) continue
+      const at = worldPos(rig.nodes[i]!.object)
+      const next = Math.max(0, ...rig.nodes.filter((n) => n.parent === i).map((n) => worldPos(n.object).distanceTo(at)))
+      const o = limits.outline(i, Math.min(rig.height * 0.13, Math.max(rig.height * 0.02, next * 0.55)))
+      if (!o) continue
+      const stopped = o.stopped || ed.stopped.some((s) => s.node === i)
+      const [centre, now, points] = [this.toScreen(at), this.toScreen(o.now), o.points.map((p) => this.toScreen(p))]
+      if (!centre.front) continue
+      ctx.strokeStyle = ctx.fillStyle = stopped ? colors.bad : colors.accent
+      ctx.lineWidth = 2
+      ctx.beginPath()
+      if (o.kind === 'arc') ctx.moveTo(centre.x, centre.y)
+      points.forEach((p, k) => (k || o.kind === 'arc' ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)))
+      if (o.kind !== 'line') {
+        ctx.globalAlpha = 0.2
+        ctx.fill()
+      }
+      ctx.globalAlpha = 0.9
+      ctx.stroke()
+      if (o.kind !== 'line') {
+        ctx.beginPath()
+        ctx.moveTo(centre.x, centre.y)
+        ctx.lineTo(now.x, now.y)
+        ctx.stroke()
+      }
+      ctx.beginPath()
+      ctx.arc(now.x, now.y, 4, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.globalAlpha = 1
   }
   private drawLabel(ctx: CanvasRenderingContext2D, x: number, y: number, text: string): void {
     ctx.font = '12px system-ui, sans-serif'

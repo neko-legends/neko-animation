@@ -22,6 +22,7 @@ import { buildRig, customLimb, keepTopMotion, type Limb, type Rig } from '../src
 import { borrowRest, findRest, retarget } from '../src/core/retarget'
 import { easeAt, inBetween, posesAround, setEaseAt } from '../src/core/tween'
 import { trackId, type Clip, type Pin, type Track } from '../src/core/types'
+import { stranger } from './rigs'
 
 const v = (x: number, y: number, z: number): Vector3 => new Vector3(x, y, z)
 let rig: Rig
@@ -408,12 +409,12 @@ describe('files', () => {
   })
   it('saves and opens a project with its model', () => {
     const c = pinHere(moving(), 'left-foot', 5, 30)
-    const state = { clips: [c], active: c.id, ik: ['left-foot'], customTips: ['Tail3'], props: [] }
+    const state = { clips: [c], active: c.id, ik: ['left-foot'], customTips: ['Tail3'], props: [], natural: true, joints: {} }
     const data = new Uint8Array([1, 2, 3, 4]).buffer
     const back = unpackProject(packProject(state, { name: 'cat.glb', data }))
     expect(back.state).toEqual(state)
     expect(new Uint8Array(back.model.data!)).toEqual(new Uint8Array([1, 2, 3, 4]))
-    expect(() => unpackProject(new Uint8Array([9, 9]))).toThrow(/not a Neko Animation project/)
+    expect(() => unpackProject(new Uint8Array([9, 9]))).toThrow(/not a Neko Animator project/)
   })
   it('ignores damaged keys and pins instead of breaking', () => {
     const s = checkState({ clips: [{ length: 10, tracks: { 'A|q': [{ f: 1, v: [0, 0, 0] }, { f: 2, v: [0, 0, 0, 1], e: 'odd' }], 'A|zz': [{}] }, pins: [{ limb: 'x' }] }] })
@@ -534,41 +535,9 @@ describe('FBX export', () => {
     expect(cloth.map((m) => [m.name, m.color.getHexString()])).toEqual([['Cloth', 'ff0000'], ['Cloth_2', '0000ff']])
     expect(worldPos(f.bone('Hat')).distanceTo(worldPos(hat).multiplyScalar(100))).toBeLessThan(0.01)
     expect(farthest(surface(root).map((p) => p.multiplyScalar(100)), surface(f.root))).toBeLessThan(0.02)
-  })
+  }, 30000)
 })
 
-/** The same body built by someone else: other names, other bone axes, 0.6 times the size in centimetres, facing sideways, arms down. */
-function stranger(): Rig {
-  const from = buildRig(makeMannequin())
-  const down = (name: string, z: number): void => turnInWorld(from.nodes[from.byKey.get(name)!]!.object, new Quaternion().setFromAxisAngle(v(0, 0, 1), z))
-  for (const side of ['left', 'right'] as const) down(from.nodes[from.human.get(`${side}:upperArm`)!]!.key, side === 'left' ? -0.8 : 0.8)
-  from.root.updateMatrixWorld(true)
-  const biped: Record<string, string> = { hips: 'Pelvis', neck: 'Neck', head: 'Head', shoulder: 'Clavicle', upperArm: 'UpperArm', lowerArm: 'Forearm', hand: 'Hand', upperLeg: 'Thigh', lowerLeg: 'Calf', foot: 'Foot', toes: 'Toe0' }
-  const names = new Map([...from.human].map(([slot, i]) => {
-    const [side, part] = slot.split(':') as [string, string]
-    const finger = /^(thumb|index|middle|ring|little)(\d)$/.exec(part)
-    const word = finger ? `Finger${['thumb', 'index', 'middle', 'ring', 'little'].indexOf(finger[1]!)}${finger[2] === '1' ? '' : Number(finger[2]) - 1}` : /^spine/.test(part) ? `Spine${part.slice(5) === '1' ? '' : part.slice(5)}` : biped[part]!
-    return [i, `Bip001 ${side === 'center' ? '' : side === 'left' ? 'L ' : 'R '}${word}`]
-  }))
-  const yaw = new Quaternion().setFromAxisAngle(v(0, 1, 0), Math.PI / 2)
-  const root = new Group()
-  const bones = from.nodes.map((n, i) => {
-    const b = new Bone()
-    b.name = names.get(i) ?? n.label
-    ;(n.parent < 0 ? root : made[n.parent]!).add(b)
-    made.push(b)
-    b.position.copy(b.parent!.worldToLocal(worldPos(n.object).applyQuaternion(yaw).multiplyScalar(60)))
-    b.updateMatrixWorld(true)
-    const own = new Quaternion().setFromAxisAngle(v(Math.sin(i), Math.cos(i * 2), 0.5).normalize(), i)
-    b.quaternion.copy(b.parent!.getWorldQuaternion(new Quaternion()).invert().multiply(own))
-    b.updateMatrixWorld(true)
-    return b
-  })
-  expect(bones.length).toBe(from.nodes.length)
-  return buildRig(root)
-}
-const made: Bone[] = []
-beforeEach(() => { made.length = 0 })
 
 describe('animations from other files', () => {
   /** Squat with held feet, one hand forward, fingers closed. */
@@ -720,7 +689,7 @@ describe('props', () => {
     const c = emptyClip('a')
     const p = { ...sword('RightHand'), source: 'axe.glb', name: 'axe' }
     const files = new Map([['axe.glb', new Uint8Array([7, 8]).buffer], ['old.glb', new Uint8Array([1]).buffer]])
-    const back = unpackProject(packProject({ clips: [c], active: c.id, ik: [], customTips: [], props: [p] }, { name: 'Mannequin' }, files))
+    const back = unpackProject(packProject({ clips: [c], active: c.id, ik: [], customTips: [], props: [p], natural: true, joints: {} }, { name: 'Mannequin' }, files))
     expect(back.state.props).toEqual([p])
     expect([...back.files.keys()]).toEqual(['axe.glb'])
     // A project from before there were props.

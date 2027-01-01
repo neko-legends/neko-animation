@@ -65,14 +65,14 @@ export interface Motion {
   readonly length: number
 }
 
-function offset(p: Piece, f: number, out: Vector3): Vector3 {
+/** The frame a moment comes after, and how far it is on the way to the next. */
+function moment(p: Piece, f: number): [number, number] {
   const last = p.x.length / 3 - 1
   const at = Math.min(last, Math.max(0, f))
-  const k = Math.min(last - 1, Math.floor(at))
-  const t = at - k
-  const v = (c: number): number => p.x[k * 3 + c]! + (t ? (p.x[k * 3 + 3 + c]! - p.x[k * 3 + c]!) * t : 0)
-  return out.set(v(0), v(1), v(2))
+  const k = Math.max(0, Math.min(last - 1, Math.floor(at)))
+  return [k, at - k]
 }
+const off = (p: Piece, k: number): Vector3 => new Vector3().fromArray(p.x, k * 3)
 
 export function fromTurn(v: Vector3, out = new Quaternion()): Quaternion {
   const angle = v.length()
@@ -82,14 +82,24 @@ export function fromTurn(v: Vector3, out = new Quaternion()): Quaternion {
 
 const IDENTITY = new Matrix4()
 
+function moveAt(p: Piece, f: number): Vector3 {
+  const [k, t] = moment(p, f)
+  return t ? off(p, k).lerp(off(p, k + 1), t) : off(p, k)
+}
+/** From one frame to the next it goes the short way, also for a part that was flung right round. */
+function turnAt(p: Piece, f: number): Quaternion {
+  const [k, t] = moment(p, f)
+  return t ? fromTurn(off(p, k)).slerp(fromTurn(off(p, k + 1)), t) : fromTurn(off(p, k))
+}
+
 /** What a piece adds on top of the one it hangs from. */
 const extraTurn = (p: Piece, f: number): Quaternion => {
-  const q = fromTurn(offset(p, f, new Vector3()))
-  return p.parent ? q.multiply(fromTurn(offset(p.parent, f, new Vector3())).invert()) : q
+  const q = turnAt(p, f)
+  return p.parent ? q.multiply(turnAt(p.parent, f).invert()) : q
 }
 function extraMove(p: Piece, f: number, m: Matrix4): Vector3 {
-  const v = offset(p, f, new Vector3())
-  if (p.parent) v.sub(offset(p.parent, f, new Vector3()))
+  const v = moveAt(p, f)
+  if (p.parent) v.sub(moveAt(p.parent, f))
   const inside = m.clone().invert()
   inside.setPosition(0, 0, 0)
   return v.applyMatrix4(inside)

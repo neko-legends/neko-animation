@@ -2,7 +2,7 @@
 
 Animate any rigged 3D model in your browser or as a desktop app: a timeline, IK for hands and feet, and pins that hold a hand or foot exactly where you put it.
 
-![The free ninja in Neko Animation, both feet pinned in the middle of a sword slash](assets/screenshot.png)
+![The free ninja in Neko Animator, both feet pinned in the middle of a sword slash](assets/screenshot.png)
 
 ## See her in action
 
@@ -30,6 +30,9 @@ If a bent arm or leg looks wrong on your character, compare it with a picture th
 - **Comes with a free ninja.** Press **Ninja** and you have a finished character with fingers, a face, a sword and seven animations to play, change or learn from: Idle, Walk, Run, Slash, Backflip, Count to five and Greeting. She is yours to use too, see [Free ninja and sword](#free-ninja-and-sword).
 - **Finds the arms and legs by itself** from the bone names used by Mixamo, Blender/Rigify, Unreal, VRoid, 3ds Max Biped and VRM.
 - **IK you can switch on or off for each hand and foot.** Drag the hand and the arm follows. Drag the knee or elbow to swing it. Any other bone can become an IK limb too, for tails, wings and animal legs.
+- **Joints that bend the right way.** Pull a hand or foot anywhere: knees and elbows never fold backwards, and necks and wrists do not twist round. Select a joint and an arc or cone in the view shows how far it goes; it turns red at the stop. Type 200 for a knee and it stops at 160, and the panel says so. A hand that cannot get somewhere stops as near as a real arm would. Want the impossible? Switch off **Keep joints natural**.
+  - **Check** finds broken joints in imported or generated motion, with the frames (“Left knee bends backwards 23°, frames 30 to 34”), and **Fix joints** repairs them on the frames you choose, as one Undo.
+  - **On machines and everything else you choose the joint:** hinge, ball, slider, fixed or free. Type how far it goes, or take both ends from the pose on screen.
 - **A pin for each hand and foot.** Pin a foot on one frame, move the body, and the foot does not slide. Pins are bars on the timeline: drag the ends to change when they hold. They can hold the angle too, and ease in or out.
 - **Key pose to key pose.** You make the poses that matter and the app fills in the frames between. Each stretch shows its easing on the timeline: start slow and end fast for a strike, start fast and end slow for a landing. The **Tween** slider adds a pose between two others, or winds up and overshoots past them.
 - **Timeline:** drag, box-select, copy, paste and delete keys; six kinds of easing; loop; several animations per model; frame rate and length.
@@ -39,7 +42,7 @@ If a bent arm or leg looks wrong on your character, compare it with a picture th
 - **The coloured OpenPose skeleton.** Show it on the character and drag its dots to pose. Save it as PNG or JSON for image tools that use it (ControlNet and others), or open one, with 18 or 25 body points and with hands, to take its pose.
 - **Imports animations from other files onto your character.** Press Import or drop FBX, GLB or VRM files on the window, many at once if you like. They can be made for a different skeleton: other bone names (Mixamo, 3ds Max Biped, Unreal, Rigify and more), other proportions, arms out or down when built. Standing feet stay standing, and hands that hold one handle stay together. Then edit them like your own.
 - **Props:** put the built-in sword, or your own GLB or FBX model, in a hand or on any bone, and close the fingers around it. It is exported with the character.
-- **Springs.** Select a turret, an antenna, a tail or a body and press **Add spring**: it swings after every move and comes to rest, in every animation, and your keys stay as they are. **Speed** is how many swings it makes each second, **Bounce** how long it swings on, **Amount** how far. A pinned foot holds still while the body above it bounces. The swing is part of every export, or **Bake to keys** turns it into keys you can edit.
+- **Springs.** Select a turret, an antenna, a tail or a body and press **Add spring**: it swings after every move and comes to rest, in every animation, and your keys stay as they are. **Speed** is how many swings it makes each second, **Bounce** how long it swings on, **Amount** how far. A pinned foot holds still while the body above it bounces, and a springy knee, lid or barrel stops where its joint stops. The swing is part of every export, or **Bake to keys** turns it into keys you can edit.
 - **Machines without bones.** A GLB or FBX made of separate parts opens as a machine: click any part to turn it, move it, key it or give it a spring, and export into the same file. Press **Machine** for a little walker with a turret, its springs and two animations. It is made in code and free to use (MIT).
 - **Action tools for fights and stunts.** Hold Shift and drag along the ruler to choose frames, then use the Action panel:
   - **Spin or flip:** the whole body goes round or over, also on a tilted circle, while arms and legs keep doing what they do.
@@ -70,13 +73,15 @@ Install it from [Neko Legends Control Center](https://github.com/neko-legends/ne
 
 ## AI assistants
 
-An AI can use the whole app, not only a part of it: open and export files, pose, IK, pins, hands, faces, keys, tweens and easing, several animations, undo. It can also **look** at its work (`picture` gives one sheet of the frames and sides it asks for) and **measure** it (`check` finds feet that slide or sink, pins out of reach, jumps, and loops that do not meet). `import` and `prop` bring in ready-made motion and put things in hands. `spin`, `speed`, `cut`, `travel`, `face_way`, `borrow`, `join`, `keep_still` and `measure` build action moves; `turn`, `reach`, `move` and `hand` take `over`, `fade` and `hold` to correct recorded motion.
+An AI can use the whole app, not only a part of it: open and export files, pose, IK, pins, hands, faces, keys, tweens and easing, several animations, undo. It can also **look** at its work (`picture` gives one sheet of the frames and sides it asks for) and **measure** it (`check` finds feet that slide or sink, pins out of reach, jumps, loops that do not meet, and joints that bend further than a body can). `import` and `prop` bring in ready-made motion and put things in hands. `spin`, `speed`, `cut`, `travel`, `face_way`, `borrow`, `join`, `keep_still` and `measure` build action moves; `turn`, `reach`, `move` and `hand` take `over`, `fade` and `hold` to correct recorded motion.
+
+The joints of a character keep to what a body can do, for an AI too. When a knee, neck or wrist held a change back, the answer says so under `stopped`: which joint, where it stopped and how much was left. `joint` shows how far every joint goes, turns one by its own numbers (`{"action": "turn", "bone": "left knee", "name": "Bend", "value": 90}`), repairs what `check` found (`fix`), makes a bone of a machine a hinge, ball, slider or fixed, and switches it all off (`{"action": "natural", "on": false}`).
 
 `spring` adds, changes, lists, removes and bakes springs, and answers with what it measured: how far the part swings, how many seconds until it is calm, and whether it still moves on the last frame. `open` with `character: "machine"` opens the walker.
 
 It can also pose from pictures. `reference` puts a picture on a frame and shows it under a grid with pixel numbers, `pose_from` takes the places of the joints, and `compare` shows the picture, the character through the same camera, and both on top of each other. Generate a before and an after picture, let the AI pose the first and last frame, and the move between them is done. `skeleton` saves the coloured skeleton of any frame, to make more pictures from.
 
-If Neko Animation is open, the AI works in that window. You watch, keep working, and every change it makes is one Undo. If it is closed, the AI gets a hidden window of its own.
+If Neko Animator is open, the AI works in that window. You watch, keep working, and every change it makes is one Undo. If it is closed, the AI gets a hidden window of its own.
 
 ```sh
 # MCP, for Claude Code and others. Use the AppImage, or bin/neko-animation.mjs from a clone.
@@ -126,6 +131,7 @@ Press **Help** in the app for the full list.
 - Each part of a machine turns about its own origin. If a file has all origins in one place, set them in the program it was made in.
 - Springs in exported files were checked with Three.js and Blender, not yet in Unity.
 - “FBX, animation only” has no props in it, so a sword that changes hands needs GLB or the full FBX.
+- How far joints go is the same for everyone: a flexible, trained person. Recorded stunts and sword work sometimes go further, so look before you press Fix joints. Joint limits only act on changes you make and on what swings; motion that is already there stays as it is.
 - Raise the frame rate to 60 before adding a fast spin or flip.
 
 ## Springs in a game
@@ -142,7 +148,7 @@ state = stepSpring(state, { q: q.toArray(), p: p.toArray(), arm: arm.toArray(), 
 // state.x is the swing in the scene: for kind "turn" an axis with its length in radians, for "move" a distance. Multiply it by spring.amount.
 ```
 
-Start with `state = CALM`. With `chain`, step every piece that hangs from the part too: each with its own `q`, but with `p` and `arm` of the first piece, and its `speed` times 0.94 for each piece before it. Animations that swing by themselves already list their parts in `nekoSpringsOff`.
+Start with `state = CALM`. With `chain`, step every piece that hangs from the part too: each with its own `q`, but with `p` and `arm` of the first piece, and its `speed` times 0.94 for each piece before it. Animations that swing by themselves already list their parts in `nekoSpringsOff`. Live springs do not know how far a joint goes, so stop them yourself where that matters, or export the baked swing.
 
 ## Free ninja and sword
 

@@ -1,7 +1,7 @@
 import { Vector3 } from 'three'
 import { worldPos } from '../core/ik'
 import { applyPose } from '../core/pose'
-import type { Spring } from '../core/springs'
+import type { Extra } from '../core/bake'
 import { swing } from '../core/swing'
 import type { Limb, Rig } from '../core/rig'
 import type { Clip } from '../core/types'
@@ -10,8 +10,8 @@ export interface Finding { readonly what: string; readonly where: string; readon
 export interface Report { readonly ok: boolean; readonly findings: readonly Finding[]; readonly measured: string }
 
 /** Looks for the mistakes that make an animation feel wrong, frame by frame. */
-export function inspect(rig: Rig, clip: Clip, limbs: readonly Limb[], metres: number, springs: readonly Spring[] = []): Report {
-  const motion = swing(rig, clip, springs, limbs)
+export function inspect(rig: Rig, clip: Clip, limbs: readonly Limb[], metres: number, { springs = [], clamp }: Extra = {}): Report {
+  const motion = swing(rig, clip, springs, limbs, clamp)
   const frames = clip.length + 1
   const h = rig.height
   const cm = (x: number): string => `${Math.round(x * metres * 1000) / 10} cm`

@@ -13,6 +13,8 @@ import type { Editor, ExportFormat } from '../app/editor'
 import type { Look, Viewport } from '../app/viewport'
 import { dotSize, drawGrid, drawSkeleton, newCanvas, png, skeletonPng } from '../app/bones'
 import { imageOf, readSkeleton } from '../app/pictures'
+import type { Fault } from '../core/joints'
+import { JOINT_KINDS, MAX_TIP, type Direction, type JointKind, type JointLimit, type Stop } from '../core/limits'
 import { inspect } from './inspect'
 
 /** What the host sends and gets back. Files travel as bytes; the host turns paths into bytes and back. */
@@ -106,6 +108,41 @@ function bone(ed: Editor, name: string): number {
   if (same.length === 1) return same[0]!
   const near = rig.nodes.filter((n) => plain(n.label).includes(want)).slice(0, 8).map((n) => n.label)
   throw new Error(`No bone called "${name}". ${near.length ? `Did you mean: ${near.join(', ')}?` : 'Use bones to list them.'}`)
+}
+/** A bone, or a joint by the name people use: left knee, right wrist. */
+function joint(ed: Editor, name: string): number {
+  const named = ed.limits.nodes.find((i) => plain(ed.limits.nameOf(i)) === plain(name))
+  return named ?? bone(ed, name)
+}
+/** The directions a hinge turns about when it is named like the angles of turn. */
+const HINGES: Readonly<Record<string, Direction>> = { pitch: [1, 0, 0], yaw: [0, 1, 0], roll: [0, 0, -1] }
+const amount = (s: { by: number; unit: string }): string => `${Math.round(s.by * 10) / 10}${s.unit}`
+const stopText = (s: Stop & { frame: number }): Json => ({ joint: s.joint, what: s.says, by: amount(s), limit: `${Math.round(s.limit)}${s.unit}`, frame: s.frame })
+const faultText = (f: Fault) => ({ what: `${f.joint} ${f.says}. Repair it with joint {action: "fix"}, or free the joint if it is meant to`, where: f.joint, frames: [f.from, f.to] as const, amount: amount(f) })
+function describeJoint(ed: Editor, i: number): Json {
+  const own = ed.jointOf(i)
+  return {
+    joint: ed.limits.nameOf(i), bone: ed.rig.nodes[i]!.label, kind: own?.kind ?? (ed.limits.isNatural(i) ? 'natural' : 'free'), ...(own && 'axis' in own ? { direction: own.axis } : {}),
+    ...(own?.kind === 'ball' ? { tip: own.tip, twist: own.twist } : {}),
+    now: Object.fromEntries(ed.limits.read(i).map((r) => [r.name, `${Math.round(r.value * 10) / 10}${r.unit}, goes from ${Math.round(r.from * 10) / 10} to ${Math.round(r.to * 10) / 10}`])),
+  }
+}
+function newJoint(ed: Editor, i: number, a: { kind?: JointKind; about?: string; direction?: number[]; from?: number; to?: number; from_pose?: string; tip?: number; twist?: number }): JointLimit {
+  const was = ed.jointOf(i)
+  const kind = a.kind ?? was?.kind
+  if (!kind) throw new Error(`Give the "kind": ${JOINT_KINDS.join(', ')}.`)
+  if (kind === 'free' || kind === 'fixed') return { kind }
+  if (kind === 'ball') return { kind, tip: a.tip ?? (was?.kind === kind ? was.tip : 45), twist: a.twist ?? (was?.kind === kind ? was.twist : 45) }
+  if (a.about && a.direction) throw new Error('Give either "about" or "direction".')
+  if (kind === 'slider' && a.about) throw new Error('A slider goes along a "direction", like [0, 1, 0] for up.')
+  const same = was?.kind === kind ? was : undefined
+  const axis = (a.about ? HINGES[a.about]! : a.direction as Direction | undefined) ?? same?.axis
+  if (!axis) throw new Error(kind === 'hinge' ? 'Give "about" (pitch, yaw or roll) or a "direction" to turn about.' : 'Give the "direction" it slides, like [0, 1, 0] for up.')
+  const now = a.from_pose ? ed.jointNow(i, kind, axis) : 0
+  const from = a.from ?? (a.from_pose === 'from' ? now : a.from_pose === 'both' ? Math.min(0, now) : same?.from)
+  const to = a.to ?? (a.from_pose === 'to' ? now : a.from_pose === 'both' ? Math.max(0, now) : same?.to)
+  if (from === undefined || to === undefined) throw new Error('Give "from" and "to", or take one from the pose with from_pose.')
+  return { kind, axis, from, to }
 }
 function limb(ed: Editor, name: string): Limb {
   const want = plain(name)
@@ -336,14 +373,19 @@ export const COMMANDS: Record<string, Command> = {
       const o = ed.rig.nodes[l.end]!
       if (!a.to && !a.by && !a.bend) throw new Error('Give "to", "by" or "bend".')
       const at = a.to || a.by ? target(ed, l.end, a) : undefined
+      const turned = a.angle ? turnOf(ed, a.angle).multiply(o.restWorldQ) : o.object.getWorldQuaternion(new Quaternion())
       if (at) {
-        const turned = a.angle ? turnOf(ed, a.angle).multiply(o.restWorldQ) : o.object.getWorldQuaternion(new Quaternion())
         const pin = ed.pinOf(l.id)
         ed.keepAngle = a.angle !== undefined || l.kind !== 'arm'
         widely(ed, a, () => ed.moveTip(l, at, turned))
         if (pin && a.angle) ed.changePin(pin.id, { rot: turned.toArray() as [number, number, number, number] })
       }
       if (a.bend) widely(ed, a, () => ed.swivelLimb(l, bendAngle(ed.rig, l, toScene(ed, a.bend))))
+      // A joint that held it back while the limb was bent the old way may have no reason to any more.
+      if (at && a.bend && ed.stops.length && !ed.pinOf(l.id)) {
+        ed.stops = []
+        widely(ed, a, () => ed.moveTip(l, at, turned))
+      }
       const off = at ? worldPos(o.object).distanceTo(at) * metres(ed) : 0
       return { frame: ed.wholeFrame, at: fromScene(ed, worldPos(o.object)), ...(off > 0.002 ? { tooFarBy: Math.round(off * 1000) / 1000, advice: 'Out of reach. Move the body closer or pick a nearer place.' } : {}) }
     },
@@ -360,6 +402,49 @@ export const COMMANDS: Record<string, Command> = {
       const at = target(ed, i, a)
       widely(ed, a, () => ed.setLocal(i, 'p', (o.parent ? o.parent.worldToLocal(at) : at).toArray()))
       return { frame: ed.wholeFrame, at: fromScene(ed, worldPos(o)), outOfReach: ed.missed }
+    },
+  },
+  joint: {
+    about: 'How far joints go. A person\'s joints are natural by themselves: knees and elbows never fold backwards, necks and wrists never twist round. On a machine or anything else, choose the kind of joint for a bone. This only holds back changes you make; motion that is already there stays as it is until you use fix. When a change was held back, its result says so under stopped.', required: ['action'],
+    args: {
+      action: one(['list', 'set', 'clear', 'turn', 'natural', 'fix'], 'list: how far joints go and where they are now. set: the kind of joint. clear: natural again, or free on a machine. turn: set one number that list shows, like Bend of the left knee. natural: switch the limits on or off with "on". fix: repair the joints that check reports, on the chosen frames only.'),
+      bone: str('Bone or joint, like left knee, right wrist or a bone name. For list, leave it out for all of them.'), frame: FRAME,
+      kind: one(JOINT_KINDS, 'set: free (no limits), hinge (turns about one direction), ball (tips and twists), slider (moves along one direction), fixed.'),
+      about: one(Object.keys(HINGES), 'hinge: pitch + goes forward, yaw + to its left, roll + tilts to its left. Or give direction.'), direction: { ...list({ type: 'number' }, 'What a hinge turns about, or the way a slider goes, as [left, up, forward] in the resting pose.'), minItems: 3, maxItems: 3 },
+      from: num('hinge: degrees, slider: centimetres, both from the resting pose. fix: first frame.'), to: num('The other end. fix: last frame.'),
+      from_pose: one(['from', 'to', 'both'], 'set: take this end from the pose on the frame instead of a number. both opens the range from the resting pose to it.'),
+      tip: num(`ball: degrees it tips to any side, up to ${MAX_TIP}.`), twist: num('ball: degrees it twists to either side, up to 180.'),
+      name: str('turn: which number, as list shows it: Bend, Side, Twist, Turn, Slide...'), value: num('turn: degrees, or centimetres for Slide.'), on: yes('natural: true or false.'),
+    },
+    run: ({ ed }, a) => {
+      if (a.action === 'fix') {
+        const r = ed.fixJoints(stretch(ed, a))
+        const say = (f: Fault): Json => ({ joint: f.joint, what: f.says, by: amount(f), frames: [f.from, f.to] })
+        return { fixed: r.fixed.map(say), ...(r.left.length ? { left: r.left.map(say), advice: 'What is left is held by a pin. Move the pin or the body.' } : {}), ...(r.fixed.length + r.left.length ? {} : { nothing: 'No joint is clearly too far on these frames.' }) }
+      }
+      go(ed, a.frame)
+      ed.refresh()
+      if (a.action === 'natural') {
+        if (a.on === undefined) throw new Error('Give "on": true or false.')
+        ed.setNatural(a.on)
+        return { natural: ed.natural }
+      }
+      if (a.action === 'list' && a.bone === undefined) {
+        const own = ed.limits.nodes.filter((i) => a.kind === undefined || ed.jointOf(i)?.kind === a.kind)
+        return { natural: ed.natural, joints: own.filter((i) => !/ (thumb|index|middle|ring|little) /.test(ed.limits.nameOf(i)) || ed.jointOf(i)).map((i) => describeJoint(ed, i)), ...(own.length ? {} : { advice: 'No joint has limits yet. Use set to choose what kind of joint a bone is.' }) }
+      }
+      if (a.bone === undefined) throw new Error('Give the "bone".')
+      const i = joint(ed, a.bone)
+      if (a.action === 'clear') ed.setJoint(i, undefined)
+      if (a.action === 'turn') {
+        const names = ed.limits.read(i).filter((r) => r.typed).map((r) => r.name)
+        const name = names.find((n) => n.toLowerCase() === String(a.name ?? names[0]).toLowerCase())
+        if (!name) throw new Error(names.length ? `Give "name": ${names.join(', ')}.` : 'This joint has no numbers of its own. Use turn, or make it a hinge or slider first.')
+        if (a.value === undefined) throw new Error('Give the "value".')
+        ed.turnJoint(i, name, a.value)
+      }
+      if (a.action === 'set') ed.setJoint(i, newJoint(ed, i, a))
+      return { frame: ed.wholeFrame, ...describeJoint(ed, i) }
     },
   },
   hand: {
@@ -665,7 +750,7 @@ export const COMMANDS: Record<string, Command> = {
     run: ({ ed }, a) => { const s = stretch(ed, a); if (s[1] >= ed.clip.length) throw new Error('Leave some frames after "to" to catch up.'); ed.keepStill(some(ed, a), a.catch_up ?? 8, s); return short(ed) },
   },
   spring: {
-    about: 'Lets a part swing after every move and come to rest, without keys for it: a turret, an antenna, a tail, a body on its suspension. It belongs to the character, so it works in every animation, and it is in every picture and export. The answer says how far it swings, when it is calm, and whether it still moves at the end. Pinned hands and feet stay put.', required: ['action'],
+    about: 'Lets a part swing after every move and come to rest, without keys for it: a turret, an antenna, a tail, a body on its suspension. It belongs to the character, so it works in every animation, and it is in every picture and export. The answer says how far it swings, when it is calm, and whether it still moves at the end. Pinned hands and feet stay put. It stops where its joint stops (see joint).', required: ['action'],
     args: {
       action: one(['add', 'change', 'list', 'remove', 'bake'], 'bake turns the swing into keys of the open animation that can be edited, and switches the spring off there. Without bone, bake takes all springs.'),
       bone: str('The bone or part that swings.'), like: one(Object.keys(PRESETS), 'A ready-made start. Left out with add, the name of the part decides.'), swings: one(['angle', 'place'], 'Its angle, or its place. A part can have one spring for each.'),
@@ -757,11 +842,12 @@ export const COMMANDS: Record<string, Command> = {
     },
   },
   check: {
-    about: 'Measures the animation: feet that slide or sink into the floor, pins out of reach, sudden jumps, and a loop that does not meet. Use it with picture.', quiet: true, args: {},
+    about: 'Measures the animation: feet that slide or sink into the floor, pins out of reach, sudden jumps, a loop that does not meet, and joints that bend further than a body can. Use it with picture.', quiet: true, args: {},
     run: ({ ed }) => {
-      const out = inspect(ed.rig, ed.clip, ed.limbs, metres(ed), ed.springs)
+      const out = inspect(ed.rig, ed.clip, ed.limbs, metres(ed), { springs: ed.springs, clamp: ed.clamp })
+      const joints = ed.checkJoints().map(faultText)
       ed.emit('frame')
-      return out
+      return { ...out, ok: out.ok && !joints.length, findings: [...joints, ...out.findings].slice(0, 40) }
     },
   },
   undo: { about: 'Undoes the last changes. Every command is one step, and so is a batch.', args: { steps: int('How many. Default 1.') }, quiet: true, run: ({ ed }, a) => { for (let k = 0; k < (a.steps ?? 1); k++) ed.undo(); return { nextUndo: ed.canUndo ?? null, nextRedo: ed.canRedo ?? null } } },
@@ -777,12 +863,12 @@ export const COMMANDS: Record<string, Command> = {
         if (!c || c.quiet || name === 'batch') throw new Error(`Step ${k + 1}: "${name}" cannot be used in a batch. Use: ${Object.keys(COMMANDS).filter((n) => !COMMANDS[n]!.quiet && n !== 'batch').join(', ')}.`)
         try {
           checkArgs(String(name), args)
-          results.push(await runOne(app, String(name), args))
+          results.push(await within(app.ed, () => runOne(app, String(name), args)))
         } catch (e) {
           throw new Error(`Step ${k + 1} (${name}): ${e instanceof Error ? e.message : e} Nothing was changed.`)
         }
       }
-      return { steps: results.length, results: results.length > 12 ? results.filter((r) => r && typeof r === 'object' && ('tooFarBy' in r || (r as { outOfReach?: unknown[] }).outOfReach?.length)) : results }
+      return { steps: results.length, results: results.length > 12 ? results.filter((r) => r && typeof r === 'object' && ('tooFarBy' in r || 'stopped' in r || (r as { outOfReach?: unknown[] }).outOfReach?.length)) : results }
     },
   },
 }
@@ -821,6 +907,16 @@ export const tools = () => Object.entries(COMMANDS).map(([name, c]) => ({ name, 
 const LIVELY = new Set(['spring', 'prop', 'pin', 'unpin', 'batch', 'animation', 'import'])
 const runOne = async (app: App, name: string, args: Json): Promise<unknown> => (LIVELY.has(name) ? COMMANDS[name]!.run(app, args) : app.ed.withoutSprings(() => COMMANDS[name]!.run(app, args)))
 
+/** Runs a command, and says which joints held it back. */
+async function within(ed: Editor, run: () => unknown): Promise<unknown> {
+  ed.stops = []
+  const r = await run()
+  // Only the most a joint was held back on a frame is worth telling.
+  const most = [...ed.stops].filter((s) => s.by >= (s.unit === '°' ? 0.5 : 0.05)).sort((a, b) => b.by - a.by).filter((s, k, all) => all.findIndex((x) => x.node === s.node && x.frame === s.frame) === k)
+  ed.stops = []
+  return most.length && r && typeof r === 'object' && !Array.isArray(r) ? { ...r, stopped: most.slice(0, 12).map(stopText) } : r
+}
+
 let queue: Promise<unknown> = Promise.resolve()
 /** Runs one command. Calls wait for each other, and each edit becomes one undo step. */
 export function call(app: App, name: string, args: Json = {}): Promise<Reply> {
@@ -840,7 +936,7 @@ export function call(app: App, name: string, args: Json = {}): Promise<Reply> {
     ed.keepAngle = true
     ed.beginDrag(name === 'batch' ? `${(args.steps as unknown[]).length} changes by AI` : `${name[0]!.toUpperCase()}${name.slice(1).replace('_', ' ')} by AI`)
     try {
-      const r = await runOne(app, name, args)
+      const r = name === 'batch' ? await c.run(app, args) : await within(ed, () => runOne(app, name, args))
       ed.endDrag()
       return wrap(r)
     } catch (e) {

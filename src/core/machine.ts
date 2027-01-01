@@ -241,5 +241,7 @@ export function machineState(rig: Rig): ProjectState {
   fire = keys(fire, trackId('Barrel', 'p'), [[0, barrel.toArray(), 'hold'], [30, barrel.toArray(), 'linear'], [33, [barrel.x, barrel.y, barrel.z - 0.15], 'smooth'], [62, barrel.toArray(), 'auto']])
   fire = keys(fire, trackId('Body', 'p'), [[0, body.toArray(), 'hold'], [30, body.toArray(), 'out'], [36, [body.x, body.y - 0.02, body.z - 0.075], 'smooth'], [58, body.toArray(), 'auto']])
   fire = keys(fire, trackId('Body', 'q'), [[0, turn(X, 0), 'hold'], [30, turn(X, 0), 'out'], [36, turn(X, -7), 'smooth'], [56, turn(X, 0), 'auto']])
-  return { clips: [look, fire], active: look.id, ik: tips.map((t) => `custom:${t}`), customTips: tips, props: [], springs }
+  // The hatch opens backwards and cannot swing into the turret, and the barrel stays on its track.
+  const joints = { Hatch: { kind: 'hinge', axis: [1, 0, 0], from: -110, to: 0 }, Barrel: { kind: 'slider', axis: [0, 0, 1], from: -16, to: 0 } } as const
+  return { clips: [look, fire], active: look.id, ik: tips.map((t) => `custom:${t}`), customTips: tips, props: [], springs, natural: true, joints }
 }

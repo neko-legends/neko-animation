@@ -1,4 +1,4 @@
-// Desktop window for Neko Animation. The app itself is the same web page; this gives it a native
+// Desktop window for Neko Animator. The app itself is the same web page; this gives it a native
 // window, a safe local address, file dialogs for saving, and Omarchy's theme colours.
 import { app, BrowserWindow, Menu, ipcMain, net, protocol, session, shell } from 'electron'
 import fs from 'node:fs'
@@ -56,7 +56,7 @@ function readTheme() {
 function createWindow() {
   const win = new BrowserWindow({
     width: 1440, height: 900, minWidth: 720, minHeight: 520, show: !HIDDEN,
-    title: 'Neko Animation', backgroundColor: readTheme()?.background ?? '#17141f', autoHideMenuBar: true,
+    title: 'Neko Animator', backgroundColor: readTheme()?.background ?? '#17141f', autoHideMenuBar: true,
     icon: path.join(here, '..', 'assets', 'icon.png'),
     webPreferences: { preload: path.join(here, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: !HIDDEN },
   })

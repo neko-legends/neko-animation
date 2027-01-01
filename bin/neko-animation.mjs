@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Starts Neko Animation from this folder: the window, or --mcp / --call for AI assistants.
+// Starts Neko Animator from this folder: the window, or --mcp / --call for AI assistants.
 // Works without a screen too, such as over SSH.
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'

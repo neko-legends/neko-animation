@@ -28,7 +28,7 @@ function start3d(): Viewport {
     return new Viewport($('view'), ed)
   } catch (e) {
     $('view').replaceChildren(h('div', { class: 'no3d' }, h('h1', {}, 'The 3D view could not start'),
-      h('p', {}, 'Neko Animation needs WebGL 2, which uses your graphics card. Check that graphics acceleration is on and the graphics driver is up to date, then open the app again.')))
+      h('p', {}, 'Neko Animator needs WebGL 2, which uses your graphics card. Check that graphics acceleration is on and the graphics driver is up to date, then open the app again.')))
     document.body.classList.add('failed')
     throw e
   }
@@ -166,7 +166,7 @@ function topBar(): void {
   const last = localStorage.getItem('export-format')
   if (last && [...format.options].some((o) => o.value === last)) format.value = last
   $('top').append(
-    h('strong', { class: 'brand' }, 'Neko Animation'), pick, more,
+    h('strong', { class: 'brand' }, 'Neko Animator'), pick, more,
     h('div', { class: 'group' }, b('Open', 'Open a model or a project (Ctrl+O). You can also drop a file anywhere.', () => pick.click()), b('Import', 'Add animations from FBX, GLB or VRM files to this character (Ctrl+I). The files can be made for a different skeleton.', () => more.click()), b('Mannequin', 'Start with the built-in mannequin', () => { if (mayReplace()) ed.useMannequin() }), b('Ninja', 'Start with the ninja, her sword and a few animations. Free to use (MIT)', () => void openNinja()), b('Machine', 'Start with a little walker with a turret, springs and two animations. Free to use (MIT)', () => { if (mayReplace()) { ed.useMachine(); toast('A walker that swings by itself. Press Space, then try “Fire” at the top.') } }), b('Save', 'Save the animation and model as one project file (Ctrl+S)', saveProject)),
     h('div', { class: 'group' }, undo, redo),
     h('div', { class: 'group' }, clips, name, b('New', 'New empty animation', () => ed.newClip(false)), b('Duplicate', 'Copy this animation', () => ed.newClip(true)), b('Delete', 'Delete this animation', () => ed.deleteClip())),
@@ -182,7 +182,7 @@ function topBar(): void {
       el.title = label ? `${word}: ${label}` : word
       el.setAttribute('aria-label', el.title)
     }
-    document.title = `${ed.dirty ? '• ' : ''}${baseName()} – Neko Animation`
+    document.title = `${ed.dirty ? '• ' : ''}${baseName()} – Neko Animator`
   }
   ed.on((e) => { if (e === 'doc' || e === 'model' || e === 'saved') run() })
   run()
@@ -217,6 +217,7 @@ function helpDialog(): void {
       h('li', {}, 'You only make the poses that matter: the app fills in the frames between. ', h('b', {}, 'Tween'), ' chooses how: “Start slow, end fast” for a strike, “Start fast, end slow” for a landing. Its slider adds a pose between two others.'),
       h('li', {}, 'Drag a square handle to move a hand or foot. With ', h('b', {}, 'IK'), ' on, the whole arm or leg follows. Drag a knee or elbow to swing it.'),
       h('li', {}, h('b', {}, 'Pin'), ' a foot and it stays exactly there while you move the body. Go to a later frame and press Pin again to let go. Drag the ends of the bar in the timeline to change when.'),
+      h('li', {}, h('b', {}, 'Joints'), ' keeps knees, elbows, necks and wrists from bending further than they can. Click a joint to see how far it goes. On a machine, choose hinge, ball, slider or fixed for a bone. ', h('b', {}, 'Check'), ' finds broken joints in imported motion and ', h('b', {}, 'Fix joints'), ' repairs them.'),
       h('li', {}, h('b', {}, 'Hands'), ' opens a panel with both hands. Pull a fingertip down to close the finger and sideways to spread it.'),
       h('li', {}, h('b', {}, 'Picture'), ' poses the character like a picture: lay the coloured dots over the body in it. Put one picture on the first frame and one on the last, and the app makes the move between. ', h('b', {}, 'Skeleton'), ' shows the same dots on the character, and you can drag them there too.'),
       h('li', {}, h('b', {}, 'Import'), ' adds animations from other files to this character, even when they were made for a different skeleton. Under Props you can put a sword or your own model in a hand.'),

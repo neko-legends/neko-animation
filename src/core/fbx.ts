@@ -324,9 +324,9 @@ export async function exportFbx(rig: Rig, clips: readonly Clip[], options: FbxOp
     node('FBXHeaderExtension', [], [
       node('FBXHeaderVersion', [I(1003)]), node('FBXVersion', [I(FBX_VERSION)]), node('EncryptionType', [I(0)]),
       node('CreationTimeStamp', [], [node('Version', [I(1000)]), ...Object.entries({ Year: 1970, Month: 1, Day: 1, Hour: 10, Minute: 0, Second: 0, Millisecond: 0 }).map(([k, v]) => node(k, [I(v)]))]),
-      node('Creator', [S('Neko Animation')]),
+      node('Creator', [S('Neko Animator')]),
     ]),
-    node('FileId', [R(FILE_ID)]), node('CreationTime', [S(CREATION_TIME)]), node('Creator', [S('Neko Animation')]),
+    node('FileId', [R(FILE_ID)]), node('CreationTime', [S(CREATION_TIME)]), node('Creator', [S('Neko Animator')]),
     node('GlobalSettings', [], [node('Version', [I(1000)]), props(
       axis('UpAxis', 1), axis('UpAxisSign', 1), axis('FrontAxis', 2), axis('FrontAxisSign', 1), axis('CoordAxis', 0), axis('CoordAxisSign', 1), axis('OriginalUpAxis', 1), axis('OriginalUpAxisSign', 1),
       prop('UnitScaleFactor', 'double', 'Number', '', D(1)), prop('OriginalUnitScaleFactor', 'double', 'Number', '', D(1)),

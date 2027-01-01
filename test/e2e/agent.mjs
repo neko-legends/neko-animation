@@ -106,6 +106,86 @@ await check('poses from a picture and shows how close it is', async () => {
   await a.use('animation', { action: 'delete', name: 'From pictures' })
   await a.use('animation', { action: 'open', name: 'Squat' })
 })
+await check('joints: says what held a change back, finds a broken knee and repairs it', async () => {
+  await a.use('animation', { action: 'new', name: 'Joints', length: 40, loop: false })
+  const t = await a.use('turn', { frame: 20, bones: { leftLowerLeg: { pitch: 200 }, head: { yaw: 20 } } })
+  assert.deepEqual(t.stopped?.map((s) => [s.joint, s.limit, s.frame]), [['Left knee', '160°', 20]], JSON.stringify(t))
+  assert.equal((await a.use('turn', { frame: 20, bones: { leftLowerLeg: { pitch: 60 } } })).stopped, undefined)
+  const far = await a.use('reach', { frame: 20, limb: 'left-hand', to: [0.2, 1.3, -0.7] })
+  assert.ok(far.tooFarBy > 0.05 && far.stopped.length, JSON.stringify(far))
+  const inBatch = await a.use('batch', { steps: [...Array.from({ length: 13 }, (_, k) => ({ do: 'turn', frame: k, bones: { head: { yaw: k } } })), { do: 'turn', frame: 30, bones: { rightLowerLeg: { pitch: -50 } } }] })
+  assert.deepEqual(inBatch.results.map((r) => r.stopped[0].joint), ['Right knee'], JSON.stringify(inBatch))
+  assert.match((await a.use('joint', { action: 'list', bone: 'left knee' })).now.Bend, /goes from 0 to 160/)
+  assert.ok((await a.use('joint', { action: 'list' })).joints.length > 15)
+  assert.match((await a.use('joint', { action: 'turn', bone: 'left knee', name: 'bend', value: 90, frame: 20 })).now.Bend, /^90°/)
+  // With the switch off everything goes, and nothing is called wrong.
+  await a.use('joint', { action: 'natural', on: false })
+  for (const [frame, pitch] of [[0, 10], [14, 10], [20, -70], [26, 10], [40, 10]]) assert.equal((await a.use('turn', { frame, bones: { leftLowerLeg: { pitch } } })).stopped, undefined)
+  assert.ok(!(await a.use('check')).findings.some((f) => /bends/.test(f.what)))
+  assert.match((await a.use('joint', { action: 'fix' })).error, /Keep joints natural/)
+  await a.use('joint', { action: 'natural', on: true })
+  const found = (await a.use('check')).findings.find((f) => f.where === 'Left knee')
+  assert.match(found?.what ?? '', /Left knee bends backwards/)
+  const fix = await a.use('joint', { action: 'fix', from: 10, to: 30 })
+  assert.deepEqual([fix.fixed[0].joint, fix.left], ['Left knee', undefined], JSON.stringify(fix))
+  assert.ok(!(await a.use('check')).findings.some((f) => f.where === 'Left knee'))
+  await a.use('undo')
+  assert.ok((await a.use('check')).findings.some((f) => f.where === 'Left knee'))
+})
+await check('a pinned foot stays where it is, whatever the joints say', async () => {
+  const foot = async () => (await a.use('status')).limbs.find((l) => l.id === 'left-foot').at
+  await a.use('animation', { action: 'new', name: 'Held', length: 30 })
+  await a.use('pin', { limb: 'left-foot', from: 0 })
+  const before = await foot()
+  await a.use('batch', { steps: [{ do: 'move', frame: 15, by: [0, -0.5, 0.4] }, { do: 'turn', frame: 15, bones: { leftUpperLeg: { pitch: 40 }, leftLowerLeg: { pitch: -60 } } }] })
+  for (const frame of [0, 8, 15, 22, 30]) { await a.use('frame', { frame }); assert.deepEqual(await foot(), before, `frame ${frame}`) }
+})
+await check('a hinge, a slider and the rest for a machine, kept in the file', async () => {
+  await a.use('animation', { action: 'new', name: 'Machine', length: 30 })
+  await a.use('turn', { frame: 10, bones: { Tail2: { yaw: 40 } } })
+  const h = await a.use('joint', { action: 'set', bone: 'Tail2', kind: 'hinge', about: 'yaw', from: -5, from_pose: 'to', frame: 10 })
+  assert.deepEqual([h.kind, h.direction, h.now.Turn], ['hinge', [0, 1, 0], '40°, goes from -5 to 40'], JSON.stringify(h))
+  assert.match((await a.use('turn', { frame: 20, bones: { Tail2: { yaw: 90 } } })).stopped[0].by, /^50°/)
+  await a.use('joint', { action: 'set', bone: 'Tail3', kind: 'slider', direction: [0, 1, 0], from: 0, to: 8 })
+  const s = await a.use('move', { frame: 20, bone: 'Tail3', by: [0.3, 0.5, 0], from: 'rest' })
+  assert.equal(s.stopped?.[0].joint, 'Tail3', JSON.stringify(s))
+  assert.match((await a.use('joint', { action: 'list', bone: 'Tail3' })).now.Slide, /^8 cm/)
+  assert.equal((await a.use('joint', { action: 'set', bone: 'Tail4', kind: 'ball', tip: 20, twist: 10 })).tip, 20)
+  assert.equal((await a.use('joint', { action: 'set', bone: 'Tail5', kind: 'fixed' })).kind, 'fixed')
+  for (const [args, say] of [[{ action: 'set', bone: 'Tail1' }, /hinge/], [{ action: 'set', bone: 'Tail1', kind: 'hinge' }, /pitch, yaw or roll/], [{ action: 'set', bone: 'Tail1', kind: 'slider', direction: [0, 1, 0] }, /from_pose/], [{ action: 'turn', bone: 'Tail1', value: 3 }, /hinge or slider first/]]) assert.match((await a.use('joint', args)).error ?? 'no error', say)
+  const file = path.join(tmp, 'machine.nekoanim')
+  await a.use('save', { path: file })
+  assert.equal((await a.use('joint', { action: 'clear', bone: 'Tail2' })).kind, 'free')
+  await a.use('open', { path: file, discard: true })
+  assert.deepEqual((await a.use('joint', { action: 'list', kind: 'hinge' })).joints.map((j) => j.bone), ['Tail2'])
+  for (const name of ['Joints', 'Held', 'Machine']) await a.use('animation', { action: 'delete', name })
+  for (const bone of ['Tail2', 'Tail3', 'Tail4', 'Tail5']) await a.use('joint', { action: 'clear', bone })
+  await a.use('animation', { action: 'open', name: 'Squat' })
+})
+await check('plays and exports every animation exactly the same with and without joint limits, broken ones too', async () => {
+  const d = mcp()
+  await d.use('open', { character: 'ninja' })
+  await d.use('joint', { action: 'natural', on: false })
+  await d.use('animation', { action: 'new', name: 'Broken', length: 20 })
+  await d.use('batch', { steps: [{ do: 'turn', frame: 0, bones: { leftLowerLeg: { pitch: 20 } } }, { do: 'turn', frame: 10, bones: { leftLowerLeg: { pitch: -80 }, head: { yaw: 170 }, rightLowerArm: { yaw: 90 } } }] })
+  const out = {}
+  for (const on of [false, true]) {
+    await d.use('joint', { action: 'natural', on })
+    const shown = []
+    const names = (await d.use('status')).animations
+    for (const name of names) {
+      await d.use('animation', { action: 'open', name })
+      for (const frame of [0, 10]) { await d.use('frame', { frame }); shown.push(JSON.stringify((await d.use('bones')))) }
+    }
+    const files = []
+    for (const format of ['glb', 'fbx-motion']) { const r = await d.use('export', { path: path.join(tmp, `${on}.${format === 'glb' ? 'glb' : 'fbx'}`), format, overwrite: true }); files.push(fs.readFileSync(r.path)) }
+    out[on] = { shown, files, names }
+  }
+  await d.close()
+  assert.equal(out.true.names.length, 8)
+  assert.deepEqual(out.true.shown, out.false.shown)
+  out.true.files.forEach((f, k) => assert.ok(f.equals(out.false.files[k]), `file ${k} differs`))
+})
 const project = path.join(tmp, 'squat.nekoanim')
 await check('saves, exports and never overwrites by accident', async () => {
   assert.equal((await a.use('save', { path: project })).path, project)

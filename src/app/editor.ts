@@ -1,23 +1,25 @@
 import { Group, Quaternion, Vector3, type Mesh, type Object3D, type Texture, type WebGLRenderer } from 'three'
 import { bakeForFile, bakeForThree, importClip } from '../core/bake'
 import * as C from '../core/clip'
-import { reduceTrack } from '../core/curve'
+import { reduceTrack, sampleTrack } from '../core/curve'
 import type { FbxImage } from '../core/fbx'
 import { attachGlb, injectAnimations, noteAnimations, readGlb } from '../core/glb'
 import { aimHand, HAND_SHAPES, handPose, readHand, type HandPose, type HandShape, type HandSide } from '../core/hands'
 import { setWorldRot, turnInWorld, worldPos, worldRot } from '../core/ik'
 import { MACHINE, machineState } from '../core/machine'
+import { findFaults, mendJoints, type Fault } from '../core/joints'
+import { checkJoint, Limits, type Direction, type JointLimit, type Reading, type Stop } from '../core/limits'
 import { mirrorPose } from '../core/mirror'
 import * as M from '../core/moves'
 import { bodyMarks, solvePose, type PointName, type Skeleton, type SolveOptions, type Solved } from '../core/openpose'
-import { anchorPin, applyPose, keyLimb, reach, readChannel, restValue, swivel } from '../core/pose'
+import { anchorPin, applyPose, keyLimb, reach, readChannel, restValue } from '../core/pose'
 import { checkState, packProject, PICTURE, unpackProject, type ModelFile, type ProjectState, type PropFiles } from '../core/project'
 import { BUILT_IN, makeSword, placeProp, seat, showProp, standUp, stayOn, type Movers, type Prop } from '../core/props'
 import { inBetween, posesAround, setEaseAt } from '../core/tween'
 import { borrowRest, findRest, retarget } from '../core/retarget'
 import { customLimb, type Limb } from '../core/rig'
 import { inRange, presetFor, PRESETS, springNotes, withoutSpring, type Motion, type Spring, type SpringShape } from '../core/springs'
-import { bakeSprings, bodiesOf, measureSwing, swing, type Measured } from '../core/swing'
+import { bakeSprings, bodiesOf, measureSwing, swing, type Clamp, type Measured } from '../core/swing'
 import { newId, trackId, type Channel, type Clip, type ClipPicture, type Ease, type Hold, type Pin } from '../core/types'
 import { builtInModel, loadModel, loadProp, mannequinModel, type LoadedModel } from './load'
 import { pictureOf } from './picture'
@@ -35,6 +37,8 @@ interface Doc {
   readonly props: readonly Prop[]
   /** They belong to the character, so they count in every animation that does not switch them off. */
   readonly springs: readonly Spring[]
+  readonly natural: boolean
+  readonly joints: Readonly<Record<string, JointLimit>>
 }
 /** What came out of adding animations from other files. */
 export interface Imported {
@@ -64,6 +68,11 @@ export class Editor {
   view = { follow: true, bones: true, trail: false, ghosts: false, mesh: true, skeleton: false, hands: false, picture: false }
   /** Limbs whose pin is out of reach right now. */
   missed: string[] = []
+  /** Joints that held the last change back, and the limb that did not get where it was pulled. */
+  stopped: readonly Stop[] = []
+  short: string | undefined
+  /** Everything that was held back since this was emptied, for an assistant. */
+  stops: (Stop & { readonly frame: number })[] = []
   dirty = false
 
   private doc: Doc
@@ -73,12 +82,13 @@ export class Editor {
   private pending = new Map<string, readonly number[]>()
   private limbCache: { tips: readonly string[]; model: LoadedModel; limbs: readonly Limb[] } | undefined
   /** How the springs swing in an animation, worked out once. */
-  private swung: { clip: Clip; springs: readonly Spring[]; limbs: readonly Limb[]; motion: Motion | undefined } | undefined
+  private swung: { clip: Clip; springs: readonly Spring[]; limbs: readonly Limb[]; clamp: Clamp | undefined; motion: Motion | undefined } | undefined
   /** The swing that is on the model right now, and the frame it is for. It has to come out again before anything is keyed. */
   private shown: { motion: Motion | undefined; f: number } = { motion: undefined, f: 0 }
   /** While an assistant edits, places and angles are those of the keys. */
   private calm = false
-  private measured = new WeakMap<Clip, Map<string, { springs: readonly Spring[]; limbs: readonly Limb[]; out: Measured }>>()
+  private measured = new WeakMap<Clip, Map<string, { springs: readonly Spring[]; limbs: readonly Limb[]; clamp: Clamp | undefined; out: Measured }>>()
+  private limitCache: { joints: Doc['joints']; natural: boolean; model: LoadedModel; limits: Limits } | undefined
   private copiedKeys: C.CopiedKeys | undefined
   private copiedPose: Map<string, readonly number[]> | undefined
   /** Files of the props, and what they look like. */
@@ -89,7 +99,7 @@ export class Editor {
 
   constructor() {
     const clip = demoClip(this.model)
-    this.doc = { clips: [clip], active: clip.id, ik: new Set(this.model.rig.limbs.map((l) => l.id)), customTips: [], props: [], springs: [] }
+    this.doc = { clips: [clip], active: clip.id, ik: new Set(this.model.rig.limbs.map((l) => l.id)), customTips: [], props: [], springs: [], natural: true, joints: {} }
   }
 
   on(fn: (e: EditorEvent) => void): void { this.listeners.add(fn) }
@@ -113,6 +123,17 @@ export class Editor {
     this.limbCache = { tips: this.doc.customTips, model: this.model, limbs }
     return limbs
   }
+  /** How far the joints of this character go. */
+  get limits(): Limits {
+    const { joints, natural } = this.doc
+    const c = this.limitCache
+    if (c && c.joints === joints && c.natural === natural && c.model === this.model) return c.limits
+    const limits = new Limits(this.rig, { own: joints, on: natural, unit: this.model.unit, skinInScene: this.model.skinInScene === true })
+    this.limitCache = { joints, natural, model: this.model, limits }
+    return limits
+  }
+  /** The same, for what swings. */
+  get clamp(): Clamp | undefined { return this.natural ? this.limits.swings : undefined }
   get wholeFrame(): number { return Math.round(this.frame) }
   get canUndo(): string | undefined { return this.past.at(-1)?.label }
   get canRedo(): string | undefined { return this.future.at(-1)?.label }
@@ -161,6 +182,7 @@ export class Editor {
     to.push({ doc: this.doc, label: s.label })
     this.doc = s.doc
     this.pending.clear()
+    this.forgetStops()
     this.selectedKeys = new Set()
     this.frame = Math.min(this.frame, this.clip.length)
     this.dirty = true
@@ -179,13 +201,14 @@ export class Editor {
     const { clip, limbs } = this
     const { springs } = this.doc
     if (this.calm || !springs.length) return undefined
+    const { clamp } = this
     const had = this.swung
-    if (had && had.springs === springs && had.limbs === limbs) {
+    if (had && had.springs === springs && had.limbs === limbs && had.clamp === clamp) {
       if (had.clip === clip) return had.motion
       const same = (['id', 'length', 'fps', 'loop', 'springsOff'] as const).every((k) => had.clip[k] === clip[k])
       if (this.drag && same) return had.motion
     }
-    this.swung = { clip, springs, limbs, motion: swing(this.rig, clip, springs, limbs) }
+    this.swung = { clip, springs, limbs, clamp, motion: swing(this.rig, clip, springs, limbs, clamp) }
     return this.swung.motion
   }
   /** Puts the model in the pose of the current frame. */
@@ -218,6 +241,7 @@ export class Editor {
     if (next === this.frame) return
     this.frame = next
     this.pending.clear()
+    this.forgetStops()
     this.emit('frame')
   }
   setPlaying(on: boolean): void {
@@ -248,9 +272,10 @@ export class Editor {
   }
 
   select(i: number): void {
+    if (i !== this.selected) this.forgetStops()
     this.selected = i
     // Every part of a machine can do both. Most of them turn.
-    if (i >= 0) this.tool = this.movable(i) && (!this.rig.machine || this.tipLimb(i) || (this.clip.tracks[trackId(this.rig.nodes[i]!.key, 'p')] && !this.clip.tracks[trackId(this.rig.nodes[i]!.key, 'q')])) ? 'move' : 'rotate'
+    if (i >= 0) this.tool = this.movable(i) && (!this.rig.machine || this.tipLimb(i) || this.jointOf(i)?.kind === 'slider' || (this.clip.tracks[trackId(this.rig.nodes[i]!.key, 'p')] && !this.clip.tracks[trackId(this.rig.nodes[i]!.key, 'q')])) ? 'move' : 'rotate'
     this.emit('select')
   }
   limbOf(i: number): Limb | undefined { return this.limbs.find((l) => l.end === i || l.middle === i || l.upper === i) }
@@ -260,6 +285,7 @@ export class Editor {
     if (i < 0) return false
     const limb = this.tipLimb(i)
     if (limb) return this.ikOn(limb.id) || this.pinOf(limb.id) !== undefined
+    if (this.doc.joints[this.rig.nodes[i]!.key]?.kind === 'slider') return true
     return this.rig.nodes[i]!.parent < 0 || this.rig.human.get('center:hips') === i || !(this.rig.nodes[i]!.object as { isBone?: boolean }).isBone
   }
   setTool(t: Tool): void { this.tool = t; this.emit('select') }
@@ -267,23 +293,59 @@ export class Editor {
 
   // ---------- posing ----------
 
-  private write(changes: readonly [number, Channel][], label: string): void {
+  /** Remembers which joints held a change back, for the panel, the view and an assistant. */
+  private heldBack(stops: readonly Stop[], short?: string): void {
+    this.stopped = stops
+    this.short = short
+    for (const s of stops) this.stops.push({ ...s, frame: this.wholeFrame })
+  }
+  private forgetStops(): void { this.stopped = []; this.short = undefined }
+  /** Saves a change of pose, after bringing its joints back to where they can go. */
+  private writeWithin(changes: readonly [number, Channel][], label: string): void {
+    this.heldBack(this.limits.settle([...new Set(changes.map(([i]) => i))]))
+    this.write(changes, label, true)
+  }
+  /** `within` keeps the other frames a wide change counts for inside the limits too. */
+  private write(changes: readonly [number, Channel][], label: string, within = false): void {
     const f = this.wholeFrame
+    if (!within) this.forgetStops()
     if (this.playing) this.setPlaying(false)
     this.rig.root.updateMatrixWorld(true)
     if (!this.autoKey) {
-      for (const [i, c] of changes) this.pending.set(trackId(this.rig.nodes[i]!.key, c), this.keyed(i, c))
+      for (const [i, c, value] of this.asKeys(changes, within)) this.pending.set(trackId(this.rig.nodes[i]!.key, c), value)
       this.dirty = true
       this.emit('doc')
       return
     }
     let clip = this.clip
     const spread = this.spread(f)
-    for (const [i, c, value] of changes.map(([i, c]) => [i, c, this.keyed(i, c)] as const)) {
+    for (const [i, c, value] of this.asKeys(changes, within)) {
       const id = trackId(this.rig.nodes[i]!.key, c)
-      clip = spread ? M.spreadKey(this.rig, clip, id, f, value, restValue(this.rig, i, c), spread) : C.writeKey(clip, id, f, value, restValue(this.rig, i, c))
+      const rest = restValue(this.rig, i, c)
+      if (!spread) { clip = C.writeKey(clip, id, f, value, rest); continue }
+      const wide = M.spreadKey(this.rig, clip, id, f, value, rest, spread)
+      clip = within && c === 'q' ? this.noWorse(clip, wide, i, id, rest) : wide
     }
     this.setClip(clip, label)
+  }
+  /** What changed parts are as keys. A joint that is fine while it swings has to be fine without its swing as well. */
+  private asKeys(changes: readonly [number, Channel][], within: boolean): (readonly [number, Channel, readonly number[]])[] {
+    const values = changes.map(([i, c]) => [i, c, this.keyed(i, c)] as const)
+    if (!within || !this.natural || !this.shown.motion) return values
+    this.poseKeys()
+    for (const [i, c, value] of values) { const o = this.rig.nodes[i]!.object; (c === 'q' ? o.quaternion : c === 'p' ? o.position : o.scale).fromArray(value) }
+    this.rig.root.updateMatrixWorld(true)
+    const more = this.limits.settle([...new Set(changes.map(([i]) => i))])
+    if (more.length) this.stopped = [...this.stopped, ...more]
+    return changes.map(([i, c]) => [i, c, readChannel(this.rig, i, c)] as const)
+  }
+  private noWorse(before: Clip, after: Clip, i: number, id: string, rest: readonly number[]): Clip {
+    const loop = after.loop ? after.length : undefined
+    const was = before.tracks[id]
+    return C.withTrack(after, id, after.tracks[id]!.map((k) => {
+      const kept = this.limits.noWorse(i, new Quaternion().fromArray(was ? sampleTrack(was, k.f, true, loop) : [...rest]), new Quaternion().fromArray(k.v as number[]))
+      return kept ? { ...k, v: kept.toArray() } : k
+    }))
   }
   private spread(f: number): M.Spread | undefined {
     const { mode, fade } = this.reachOf
@@ -303,26 +365,41 @@ export class Editor {
       this.setClip(C.updatePin(this.clip, pin.id, { rot }), 'Turn pin')
       return
     }
-    this.write([[i, 'q']], 'Rotate')
+    const limb = this.limbs.find((l) => l.upper === i || l.middle === i)
+    const held = limb && this.natural ? this.pinOf(limb.id) : undefined
+    if (limb && held) {
+      // The pin pulls the limb back, so the rest of it has to follow in a natural way.
+      this.heldBack(this.limits.settle([i]))
+      this.limits.reach(limb, new Vector3(...held.pos), held.lockRot ? new Quaternion(...held.rot) : undefined)
+      this.write(this.limbBones(limb), 'Rotate', true)
+      return
+    }
+    this.writeWithin([[i, 'q']], 'Rotate')
   }
-  commitMove(i: number): void { this.write([[i, 'p']], 'Move') }
+  commitMove(i: number): void { this.writeWithin([[i, 'p']], 'Move') }
 
   /** Drags a hand or foot. While pinned, this moves the pin itself. */
   moveTip(limb: Limb, at: Vector3, angle?: Quaternion): void {
     const pin = this.pinOf(limb.id)
     if (pin) {
+      this.forgetStops()
       this.setClip(C.updatePin(this.clip, pin.id, { pos: at.toArray() }), 'Move pin')
       return
     }
     const keep = this.keepAngle ? angle : undefined
-    reach(this.rig, limb, at, keep)
-    this.write(this.limbBones(limb), `Move ${limb.label.toLowerCase()}`)
+    if (this.natural) {
+      const { reached, stops } = this.limits.reach(limb, at, keep)
+      this.heldBack(stops, reached ? undefined : limb.id)
+    } else {
+      this.heldBack([], reach(this.rig, limb, at, keep) ? undefined : limb.id)
+    }
+    this.write(this.limbBones(limb), `Move ${limb.label.toLowerCase()}`, true)
   }
   swivelLimb(limb: Limb, angle: number): void {
     // A pin bends the limb after the spring, so what it shows says nothing about the keys.
     if (this.pinOf(limb.id)) this.poseKeys()
-    swivel(this.rig, limb, angle)
-    this.write(this.limbBones(limb), 'Swing joint')
+    this.heldBack(this.limits.swivel(limb, angle))
+    this.write(this.limbBones(limb), 'Swing joint', true)
   }
   /** Gives a part exactly this value, as a key. A spring swings on top of it. */
   setLocal(i: number, channel: Channel, value: readonly number[]): void {
@@ -332,7 +409,7 @@ export class Editor {
     else (channel === 'p' ? o.position : o.scale).fromArray(value as number[])
     this.rig.root.updateMatrixWorld(true)
     if (channel === 'q') this.commitRotation(i)
-    else this.write([[i, channel]], 'Edit value')
+    else this.writeWithin([[i, channel]], 'Edit value')
   }
   resetBone(i: number): void {
     this.poseKeys()
@@ -425,7 +502,7 @@ export class Editor {
     if (!pose.size) return
     this.poseKeys()
     for (const [i, q] of pose) this.rig.nodes[i]!.object.quaternion.copy(q)
-    this.write([...pose.keys()].map((i) => [i, 'q']), 'Hand shape')
+    this.writeWithin([...pose.keys()].map((i) => [i, 'q']), 'Hand shape')
   }
 
   /** How the fingers are at this frame. */
@@ -476,17 +553,17 @@ export class Editor {
       if (now.length() < 1e-9 || wanted.length() < 1e-9) return
       turnInWorld(o, new Quaternion().slerp(new Quaternion().setFromUnitVectors(now.normalize(), wanted.normalize()), 1 / (bones.length - k)))
     })
-    this.write(bones.map((i) => [i, 'q']), `Move ${name.replace('_', ' ')}`)
+    this.writeWithin(bones.map((i) => [i, 'q']), `Move ${name.replace('_', ' ')}`)
   }
 
   /** Poses the whole body from the points of a coloured skeleton, on the current frame. */
   poseFrom(skeleton: Skeleton, o: SolveOptions = {}): Solved {
     this.poseKeys()
     try {
-      const solved = solvePose(this.rig, skeleton, o)
+      const solved = solvePose(this.rig, skeleton, { ...o, ...(this.natural ? { settle: () => this.heldBack(this.limits.settleBody(this.rig.limbs)) } : {}) })
       const fingers = new Set([...this.rig.human].filter(([s]) => /:(thumb|index|middle|ring|little)\d/.test(s) && !skeleton.hands[s.split(':')[0] as HandSide]).map(([, i]) => i))
       const hips = this.rig.human.get('center:hips')!
-      this.write([...[...new Set(this.rig.human.values())].filter((i) => !fingers.has(i)).map((i): [number, Channel] => [i, 'q']), [hips, 'p']], 'Pose from points')
+      this.write([...[...new Set(this.rig.human.values())].filter((i) => !fingers.has(i)).map((i): [number, Channel] => [i, 'q']), [hips, 'p']], 'Pose from points', true)
       return solved
     } catch (e) {
       this.refresh()
@@ -526,6 +603,49 @@ export class Editor {
     } finally {
       if (own) this.endDrag()
     }
+  }
+
+  // ---------- joints ----------
+
+  /** Do joints keep to how far they go? */
+  get natural(): boolean { return this.doc.natural }
+  setNatural(on: boolean): void {
+    this.forgetStops()
+    if (on !== this.natural) this.commit({ ...this.doc, natural: on }, on ? 'Keep joints natural' : 'Free all joints')
+  }
+  jointOf(i: number): JointLimit | undefined { return this.doc.joints[this.rig.nodes[i]!.key] }
+  /** Chooses what kind of joint a bone is. Without one it is natural again, or free. Existing keys stay as they are. */
+  setJoint(i: number, limit: JointLimit | undefined): void {
+    const { [this.rig.nodes[i]!.key]: _, ...others } = this.doc.joints
+    const good = limit && checkJoint(limit)
+    if (limit && !good) throw new Error('A hinge or slider needs a direction and two numbers, and a ball needs how far it tips and twists.')
+    this.forgetStops()
+    this.commit({ ...this.doc, joints: good ? { ...others, [this.rig.nodes[i]!.key]: good } : others }, 'Change joint')
+    if (this.selected === i) this.select(i)
+  }
+  /** A joint in numbers, as its keys have it, so that a number you type is the one you see afterwards. */
+  readJoint(i: number): Reading[] { return this.limits.read(i, new Quaternion().fromArray(this.keyed(i, 'q')), new Vector3().fromArray(this.keyed(i, 'p'))) }
+  /** How far a bone is turned about a direction, or moved along it, in the pose on screen. */
+  jointNow(i: number, kind: 'hinge' | 'slider', axis: Direction): number { return Math.round(this.limits.along(i, kind, axis) * 10) / 10 }
+  /** Sets one of the numbers a joint is read in, like how far a knee is bent. */
+  turnJoint(i: number, name: string, value: number): void {
+    this.poseKeys()
+    const { q, p } = this.limits.typed(i, name, value)
+    const slides = this.jointOf(i)?.kind === 'slider'
+    this.setLocal(i, slides ? 'p' : 'q', slides ? p.toArray() : q.toArray())
+  }
+  /** Joints that are clearly too far in this animation. With the switch off nothing is too far. */
+  checkJoints([from, to]: readonly [number, number] = [0, this.clip.length]): Fault[] {
+    if (!this.natural) return []
+    try { return findFaults(this.rig, this.clip, this.limits, this.limbs, from, to) } finally { this.refresh() }
+  }
+  /** Brings those back to where they can go, on the chosen frames only. */
+  fixJoints([from, to]: readonly [number, number] = this.stretch): { fixed: Fault[]; left: Fault[] } {
+    if (!this.natural) throw new Error('Switch on “Keep joints natural” first. Without it no joint is wrong.')
+    const { clip, fixed, left } = mendJoints(this.rig, this.clip, this.limits, this.limbs, from, to)
+    this.rework(clip, 'Fix joints', this.range)
+    this.refresh()
+    return { fixed, left }
   }
 
   // ---------- IK and pins ----------
@@ -799,16 +919,16 @@ export class Editor {
   }
   /** How far a spring swings in the open animation, in degrees or metres, and when it is calm again. */
   measureSpring(id: string): Measured {
-    const { clip, springs, limbs } = this
-    const all = this.measured.get(clip) ?? new Map<string, { springs: readonly Spring[]; limbs: readonly Limb[]; out: Measured }>()
+    const { clip, springs, limbs, clamp } = this
+    const all = this.measured.get(clip) ?? new Map<string, { springs: readonly Spring[]; limbs: readonly Limb[]; clamp: Clamp | undefined; out: Measured }>()
     this.measured.set(clip, all)
     const had = all.get(id)
-    if (had && had.springs === springs && had.limbs === limbs) return had.out
+    if (had && had.springs === springs && had.limbs === limbs && had.clamp === clamp) return had.out
     const turns = this.springOf(id).kind === 'turn'
-    const m = measureSwing(this.rig, clip, springs, id, limbs)
+    const m = measureSwing(this.rig, clip, springs, id, limbs, clamp)
     this.refresh()
     const out = { ...m, biggest: turns ? m.biggest : m.biggest / this.metre }
-    all.set(id, { springs, limbs, out })
+    all.set(id, { springs, limbs, clamp, out })
     return out
   }
   /** Makes the open animation long enough for a spring to come to rest. Returns how many frames that took. */
@@ -827,7 +947,7 @@ export class Editor {
       const f = this.wholeFrame
       if (copy) this.newClip(true)
       const before = this.clip.tracks
-      this.rework(bakeSprings(this.rig, this.clip, this.springs, live, this.limbs), 'Bake springs to keys')
+      this.rework(bakeSprings(this.rig, this.clip, this.springs, live, this.limbs, this.clamp), 'Bake springs to keys')
       this.setFrame(f)
       return { keys: Object.entries(this.clip.tracks).reduce((n, [id, t]) => n + (before[id] === t ? 0 : t.length), 0) }
     } finally {
@@ -1046,18 +1166,21 @@ export class Editor {
       customTips: state?.customTips ?? [],
       props: state?.props.filter((p) => model.rig.byKey.has(p.bone)) ?? [],
       springs: state?.springs?.filter((s) => model.rig.byKey.has(s.node)) ?? model.springs ?? [],
+      natural: state?.natural ?? true,
+      joints: state?.joints ?? {},
     }
     this.past = []
     this.future = []
     this.pending.clear()
     this.selectedKeys = new Set()
     this.selected = -1
+    this.forgetStops()
     this.range = undefined
     this.frame = 0
     this.dirty = false
     this.emit('model')
   }
-  snapshot(): ProjectState { return { clips: this.doc.clips, active: this.doc.active, ik: [...this.doc.ik], customTips: this.doc.customTips, props: this.doc.props, springs: this.doc.springs } }
+  snapshot(): ProjectState { return { clips: this.doc.clips, active: this.doc.active, ik: [...this.doc.ik], customTips: this.doc.customTips, props: this.doc.props, springs: this.doc.springs, natural: this.doc.natural, joints: this.doc.joints } }
   get files(): PropFiles { return this.propFiles }
   saveProject(): Uint8Array { return packProject(this.snapshot(), this.model.file, this.propFiles) }
   markSaved(): void { this.dirty = false; this.emit('saved') }
@@ -1079,7 +1202,7 @@ export class Editor {
     const { rig, model, limbs } = this
     const movers = this.movers(clips)
     const live = springsLive && format === 'glb' && this.springs.length > 0
-    const extra = live ? {} : { springs: this.springs }
+    const extra = live ? {} : { springs: this.springs, clamp: this.clamp }
     // A game that swings them itself needs to know how, and in which animations not to.
     const notes = live ? springNotes(rig, this.springs, bodiesOf(rig)) : new Map<number, object[]>()
     const rests = clips.map((c) => (live ? this.springs.filter((s) => c.springsOff?.includes(s.id)).map((s) => ({ part: rig.nodes[rig.byKey.get(s.node)!]!.label, kind: s.kind })) : []))
