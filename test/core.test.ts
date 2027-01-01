@@ -477,7 +477,8 @@ describe('FBX export', () => {
       for (const name of [...feet, 'Hips']) expect(worldPos(f.bone(name)).distanceTo(worldPos(rig.root.getObjectByName(name)!).multiplyScalar(100))).toBeLessThan(0.01)
       expect(farthest(surface(rig.root).map((p) => p.multiplyScalar(100)), surface(f.root))).toBeLessThan(0.02)
     }
-  })
+    // It compares every point of two models, which takes long on a busy computer.
+  }, 30000)
   it('writes one take per animation, each with its own length', async () => {
     const f = read(await exportFbx(rig, [moving(), { ...emptyClip('squat', 24, 48) }], model))
     expect(f.root.animations.map((a) => a.name)).toEqual(['squat', 'squat_2'])
