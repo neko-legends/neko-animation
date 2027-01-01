@@ -254,9 +254,15 @@ for (const type of ['dragover', 'drop'] as const) {
   })
 }
 
+/** The list that was opened with the mouse last. Once it is shut again the keys are for the app, so Space plays. Whoever came with Tab stays on the list. */
+let opened: Element | null = null
+window.addEventListener('pointerdown', (e) => { opened = (e.target as Element).closest('select') })
 window.addEventListener('keydown', (e) => {
   const t = e.target as HTMLElement
-  const typing = t.matches('input:not([type=range]):not([type=checkbox]), select, textarea')
+  if (e.key === 'Tab') opened = null
+  // While a list is open the keyboard is on one of its entries.
+  const list = t.closest('select')
+  const typing = list ? list !== opened || list !== t : t.matches('input:not([type=range]):not([type=checkbox]), textarea')
   const cmd = e.ctrlKey || e.metaKey
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
   if (($('help') as HTMLDialogElement).open) return
@@ -299,8 +305,8 @@ window.addEventListener('keydown', (e) => {
   const run = actions[key]
   if (!run) return
   e.preventDefault()
-  // A focused button would also react to Space.
-  if (t.matches('button')) t.blur()
+  // A focused button or list would also react to Space.
+  if (t.matches('button, select')) t.blur()
   run()
 })
 let lastCopy: 'keys' | 'pose' = 'pose'

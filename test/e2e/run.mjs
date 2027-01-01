@@ -417,6 +417,34 @@ async function ninja() {
     assert.ok(n.glb[0] > 4e6 && n.fbx[0] > 4e6, JSON.stringify(n))
     assert.deepEqual(n.again.map(([name]) => name), n.clips)
   })
+  await check('once an animation is chosen from the list with the mouse, Space plays it', async () => {
+    const list = page.locator('select[aria-label="Animation"]')
+    const now = () => page.evaluate(() => [window.nekoAnimation.ed.clip.name, window.nekoAnimation.ed.playing])
+    const choose = async (name) => {
+      await list.click()
+      const entry = await list.locator('option', { hasText: name }).boundingBox()
+      await page.mouse.click(entry.x + entry.width / 2, entry.y + entry.height / 2)
+      await drawn(page)
+    }
+    // The second time it is the one that is open already.
+    for (const _ of [1, 2]) {
+      await choose('Slash')
+      await page.keyboard.press('Space')
+      assert.deepEqual(await now(), ['Slash', true])
+      await page.keyboard.press('Space')
+      assert.deepEqual(await now(), ['Slash', false])
+    }
+    // In an open list, and for whoever comes with Tab, the keys are for the list.
+    await list.click()
+    await page.keyboard.press('Home')
+    await page.keyboard.press('Enter')
+    assert.deepEqual(await now(), ['Idle', false])
+    await page.click('#top input[aria-label="Animation name"]')
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Space')
+    assert.deepEqual(await now(), ['Idle', false])
+    await page.keyboard.press('Escape')
+  })
   assert.deepEqual(errors, [])
   await close()
 }
