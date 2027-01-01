@@ -176,6 +176,45 @@ await check('opens the free ninja, and her moves pass the check', async () => {
   assert.match((await a.use('open', { path: '/x.glb', character: 'ninja' })).error ?? '', /no file|either/i)
   await a.use('open', { discard: true })
 })
+await check('opens the walker, and springs say what they do', async () => {
+  const s = await a.use('open', { character: 'machine', discard: true })
+  assert.equal(s.parts, 24, s.error)
+  assert.ok(s.springs.includes('Turret angle'))
+  await a.use('animation', { action: 'open', name: 'Fire' })
+  const r = await a.use('check')
+  assert.equal(r.ok, true, JSON.stringify(r))
+  await a.use('spring', { action: 'remove', bone: 'Turret' })
+  const made = await a.use('spring', { action: 'add', bone: 'Turret', like: 'Turret', bounce: 0.9 })
+  assert.ok(made.biggestSwingDegrees > 5 && made.stillMovingAtTheEnd && made.framesMissing > 0, JSON.stringify(made))
+  const calm = await a.use('spring', { action: 'change', bone: 'Turret', bounce: 0.2, add_frames: true })
+  assert.ok(!calm.stillMovingAtTheEnd && calm.secondsUntilCalm < 2, JSON.stringify(calm))
+  // Editing works on the keys, so the same command gives the same key whether something swings or not.
+  const key = async (off) => {
+    await a.use('spring', { action: 'change', bone: 'Turret', off })
+    await a.use('batch', { steps: [{ do: 'turn', frame: 48, bones: { Turret: { yaw: 10 } }, add: true }] })
+    await a.use('pose', { action: 'key', frame: 50 })
+    await a.use('animation', { action: 'copy', name: `Turned ${off}` })
+    const at = []
+    await a.use('spring', { action: 'change', bone: 'Turret', off: true })
+    for (const frame of [46, 48, 50]) { await a.use('frame', { frame }); at.push((await a.use('bones', { find: 'Barrel' }))[0].at) }
+    await a.use('undo', { steps: 4 })
+    return at
+  }
+  const [swinging, still] = [await key(false), await key(true)]
+  // The body carries the turret and still swings the same in both.
+  swinging.forEach((p, k) => p.forEach((x, c) => assert.ok(Math.abs(x - still[k][c]) < 2e-3, `${JSON.stringify(swinging)} and ${JSON.stringify(still)}`)))
+  const baked = await a.use('spring', { action: 'bake', bone: 'Turret', copy: true })
+  assert.ok(baked.keys > 4 && baked.animation !== 'Fire', JSON.stringify(baked))
+  assert.ok((await a.use('spring', { action: 'list' })).some((x) => x.bone === 'Turret' && x.off))
+  assert.match((await a.use('spring', { action: 'change', bone: 'Barrel', speed: 2 })).error, /has no spring/)
+  assert.match((await a.use('spring', { action: 'add', bone: 'Barrel', speed: 40 })).error, /0\.1 to 12/)
+  assert.match((await a.use('export', { path: path.join(tmp, 'x.fbx'), format: 'fbx', springs: 'live' })).error, /glb only/)
+  for (const springs of ['baked', 'live']) assert.ok((await a.use('export', { path: path.join(tmp, `walker-${springs}.glb`), springs })).bytes > 1000)
+  const back = await a.use('open', { path: path.join(tmp, 'walker-live.glb'), discard: true })
+  assert.equal(back.parts, 25, back.error)
+  assert.ok(back.springs.includes('Turret angle'), JSON.stringify(back.springs))
+  await a.use('open', { discard: true })
+})
 await a.close()
 
 const win = start([`--user-data-dir=${path.join(tmp, 'profile')}`], 'ignore')

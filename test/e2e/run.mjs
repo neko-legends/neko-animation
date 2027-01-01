@@ -412,6 +412,122 @@ async function ninja() {
   await close()
 }
 
+async function springs() {
+  const { page, close, errors } = await launch()
+  const js = (fn, arg) => page.evaluate(fn, arg)
+  const pick = async (name) => { await page.fill('input[type=search] >> nth=0', name); await page.click('.tree button:visible') }
+  const swing = () => page.waitForTimeout(300).then(() => page.innerText('.spring .measured'))
+  let file
+  await check('the walker opens with a button, and a click on a part selects that part', async () => {
+    await page.click('#top >> text="Machine"')
+    await page.selectOption('select[aria-label="Animation"]', { label: 'Fire' })
+    const at = await js(() => {
+      const { ed, view } = window.nekoAnimation
+      const o = ed.rig.nodes[ed.rig.byKey.get('Front left shin')].object
+      const box = document.querySelector('#view').getBoundingClientRect()
+      const p = view.toScreen(o.localToWorld(o.position.clone().set(0.03, -0.2, 0.03)))
+      return [p.x + box.x, p.y + box.y]
+    })
+    await page.mouse.click(...at)
+    assert.equal(await page.innerText('#right h2 >> nth=0'), 'Front left shin')
+  })
+  await check('a spring is changed with the mouse in one undo step, and the numbers follow', async () => {
+    await pick('Turret')
+    const before = await swing()
+    assert.match(before, /Swings up to \d/)
+    const tracks = await js(() => JSON.stringify(window.nekoAnimation.ed.clip.tracks))
+    const box = await page.locator('input[aria-label="Bounce"]').boundingBox()
+    const was = Number(await page.inputValue('input[aria-label="Bounce, exact"]'))
+    await page.mouse.move(box.x + 8 + (box.width - 16) * was, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width - 10, box.y + box.height / 2, { steps: 8 })
+    await page.mouse.up()
+    assert.ok(Number(await page.inputValue('input[aria-label="Bounce, exact"]')) > 0.85)
+    const after = await swing()
+    assert.notEqual(after, before)
+    assert.match(await page.innerText('.spring .late'), /Still swinging on the last frame/)
+    assert.equal(await js(() => window.nekoAnimation.ed.canUndo), 'Bounce of spring')
+    assert.equal(await js(() => JSON.stringify(window.nekoAnimation.ed.clip.tracks)), tracks)
+    await page.click('.spring .late button')
+    await swing()
+    assert.equal(await page.isVisible('.spring .late'), false)
+    await page.keyboard.press('Control+z')
+    await page.keyboard.press('Control+z')
+    assert.equal(await swing(), before)
+  })
+  await check('a spring is added, seen while it plays, switched off and removed', async () => {
+    const turn = () => js(() => { const { ed } = window.nekoAnimation; ed.setFrame(48); return ed.rig.nodes[ed.rig.byKey.get('Turret')].object.quaternion.x })
+    assert.ok(Math.abs(await turn()) > 0.02)
+    await page.click('.spring >> text="Remove"')
+    assert.equal(await turn(), 0)
+    await page.click('#right >> text="Add spring"')
+    assert.ok(Math.abs(await turn()) > 0.02)
+    await page.keyboard.press('Home')
+    await page.keyboard.press('Space')
+    const seen = await js(async () => { const { ed } = window.nekoAnimation; let most = 0; for (let k = 0; k < 400 && ed.playing; k++) { await new Promise(requestAnimationFrame); most = Math.max(most, Math.abs(ed.rig.nodes[ed.rig.byKey.get('Turret')].object.quaternion.x)) } return most })
+    assert.ok(seen > 0.02, `swung ${seen} while it played`)
+    await page.click('text="Off in this animation"')
+    assert.equal(await turn(), 0)
+    await page.click('text="Off in this animation"')
+    assert.ok(Math.abs(await turn()) > 0.02)
+  })
+  await check('the feet stay exactly where they are pinned while everything swings', async () => {
+    const far = await js(() => {
+      const { ed } = window.nekoAnimation
+      let most = 0
+      for (let f = 0; f <= ed.clip.length; f++) { ed.pose(f); for (const l of ed.limbs) { const n = ed.rig.nodes[l.end]; most = Math.max(most, n.object.getWorldPosition(n.restWorldP.clone()).distanceTo(n.restWorldP)) } }
+      ed.refresh()
+      return most
+    })
+    assert.ok(far < 1e-6, `a foot moved ${far} m`)
+  })
+  await check('baking gives keys and looks the same, and one undo takes them back', async () => {
+    const look = () => js(() => { const { ed } = window.nekoAnimation; return [34, 45, 60, 80].map((f) => { ed.setFrame(f); return ed.rig.nodes[ed.rig.byKey.get('Turret')].object.quaternion.x }) })
+    const live = await look()
+    const before = await js(() => JSON.stringify(window.nekoAnimation.ed.clip))
+    await page.click('text="Bake to keys"')
+    assert.match(await page.innerText('#toast'), /The swing is now \d+ keys/)
+    const baked = await look()
+    live.forEach((x, k) => assert.ok(Math.abs(x - baked[k]) < 0.01, `${x} and ${baked[k]}`))
+    assert.ok(await js(() => window.nekoAnimation.ed.clip.tracks['Turret|q'].length > 4))
+    await page.keyboard.press('Control+z')
+    assert.equal(await js(() => JSON.stringify(window.nekoAnimation.ed.clip)), before)
+  })
+  await check('a machine without bones opens from a file, and its exported file moves like the window', async () => {
+    const [down] = await Promise.all([page.waitForEvent('download'), page.click('#top >> text="Export"')])
+    file = path.join(tmp, 'walker.glb')
+    await down.saveAs(file)
+    page.once('dialog', (d) => d.accept())
+    const where = () => js(() => { const { ed } = window.nekoAnimation; ed.openClip(ed.clips.find((c) => c.name === 'Fire').id); return [20, 50, 75].map((f) => { ed.setFrame(f); return ed.rig.nodes.find((n) => n.label.replace('_', ' ') === 'Antenna 6').object.getWorldPosition(ed.rig.forward.clone()).toArray() }) })
+    const before = await where()
+    await page.setInputFiles('#file', file)
+    await page.waitForFunction(() => window.nekoAnimation.ed.model.file.name === 'walker.glb')
+    // The file also has the holder that all parts stand in.
+        assert.match(await page.innerText('#toast'), /a machine of 25 parts/)
+    const after = await where()
+    before.forEach((p, k) => p.forEach((x, c) => assert.ok(Math.abs(x - after[k][c]) < 1e-3, `${x} and ${after[k][c]}`)))
+  })
+  await check('dropping a model without bones asks whether to open it or to hold it', async () => {
+    page.once('dialog', (d) => d.accept())
+    await page.click('#top >> text="Mannequin"')
+    const drop = () => js((data) => {
+      const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
+      const t = new DataTransfer()
+      t.items.add(new File([bytes], 'rover.glb'))
+      window.dispatchEvent(new DragEvent('drop', { dataTransfer: t }))
+    }, fs.readFileSync(file).toString('base64'))
+    await drop()
+    await page.click('#choose >> text="Put it in the right hand"')
+    await page.waitForFunction(() => window.nekoAnimation.ed.props.length === 1)
+    await drop()
+    page.once('dialog', (d) => d.accept())
+    await page.click('#choose >> text="Open it as a machine"')
+    await page.waitForFunction(() => window.nekoAnimation.ed.rig.machine)
+  })
+  assert.deepEqual(errors, [])
+  await close()
+}
+
 async function noGraphics() {
   const { page, close } = await launch({ webgl: false })
   await check('without 3D graphics it says so instead of staying blank', async () => {
@@ -420,7 +536,7 @@ async function noGraphics() {
   await close()
 }
 
-const results = await Promise.allSettled([editing(), files(), ninja(), noGraphics()])
+const results = await Promise.allSettled([editing(), files(), ninja(), springs(), noGraphics()])
 fs.rmSync(tmp, { recursive: true, force: true })
 const failed = results.filter((r) => r.status === 'rejected')
 for (const f of failed) console.error('FAILED', f.reason)

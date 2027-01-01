@@ -64,8 +64,9 @@ input[type='checkbox'] { accent-color: var(--accent); }
 .brand { font-size: 14px; color: var(--accent); }
 .group { display: flex; align-items: center; gap: 4px; }
 .space { flex: 1; }
-#top select { max-width: 170px; }
-#top input[type='text'] { width: 150px; }
+#top select { max-width: 150px; }
+#top #format { width: 112px; }
+#top input[type='text'] { width: 120px; }
 .time { min-width: 52px; font-variant-numeric: tabular-nums; color: var(--dim); }
 .play { min-width: 40px; }
 .wanted { background: var(--accent); color: var(--bg); }
