@@ -4,6 +4,20 @@ Animate any rigged 3D model in your browser or as a desktop app: a timeline, IK 
 
 ![The free ninja in Neko Animator, both feet pinned in the middle of a sword slash](assets/screenshot.png)
 
+## New: springs and natural joints
+
+For you, or for your AI agent. Click a picture to watch both videos on X.
+
+| [![A jack-o'-lantern on a spring](assets/video-springs.jpg)](https://x.com/softpoo/status/2138838229520372035) | [![A knee that stops where a knee stops](assets/video-joints.jpg)](https://x.com/softpoo/status/2138838229520372035) |
+| --- | --- |
+| **[Baked springs](https://x.com/softpoo/status/2138838229520372035)** | **[Humanoid constraints](https://x.com/softpoo/status/2138838229520372035)** |
+| Add a spring to any part: antennas, tails, turrets, lids, whole bodies | On automatically: knees and elbows don't fold backwards |
+| Adjust speed, bounce and amount, and see it right away | Necks and wrists don't twist all the way around |
+| Your keyframes stay as they are, the spring moves on top | **Check** finds broken joints in imported animations, **Fix joints** repairs them |
+| Bakes into GLB, VRM and FBX, so your game needs no physics for it | For machines, pick hinge, ball, slider or fixed |
+
+Springs stop where the joint stops. The pumpkin is free too, see [Free pumpkin](#free-pumpkin-a-springy-game-item). More under [What it does](#what-it-does).
+
 ## See her in action
 
 The same ninja in our own Three.js scenes. Click a picture to watch on X.
