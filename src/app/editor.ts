@@ -319,6 +319,15 @@ export class Editor {
       this.setClip(C.updatePin(this.clip, pin.id, { rot }), 'Turn pin')
       return
     }
+    const limb = this.limbs.find((l) => l.upper === i || l.middle === i)
+    const held = limb && this.natural ? this.pinOf(limb.id) : undefined
+    if (limb && held) {
+      // The pin pulls the limb back, so the rest of it has to follow in a natural way.
+      this.heldBack(this.limits.settle([i]))
+      this.limits.reach(limb, new Vector3(...held.pos), held.lockRot ? new Quaternion(...held.rot) : undefined)
+      this.write(this.limbBones(limb), 'Rotate', true)
+      return
+    }
     this.writeWithin([[i, 'q']], 'Rotate')
   }
   commitMove(i: number): void { this.writeWithin([[i, 'p']], 'Move') }

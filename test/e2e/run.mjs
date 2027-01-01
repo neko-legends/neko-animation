@@ -534,6 +534,18 @@ async function joints() {
     await page.keyboard.press('Control+z')
     assert.equal(await js(() => JSON.stringify(window.nekoAnimation.ed.clip.tracks)), before)
   })
+  await check('typing a number for the knee of a pinned foot keeps the foot in place and the knee natural', async () => {
+    const at = () => js(() => { const { ed } = window.nekoAnimation; const m = ed.rig.nodes[ed.rig.human.get('left:foot')].object.matrixWorld.elements; return [m[12], m[13], m[14]] })
+    await js(() => { const { ed } = window.nekoAnimation; ed.newClip(false); ed.moveTip(ed.limbs.find((l) => l.id === 'left-foot'), ed.rig.root.position.clone().set(0.15, 0.5, -0.35)); ed.togglePin(ed.limbs.find((l) => l.id === 'left-foot')); ed.select(ed.rig.human.get('left:lowerLeg')) })
+    const before = await at()
+    for (const [name, v] of [['Bend', '20'], ['Twist', '-25'], ['Side', '12'], ['Bend', '200'], ['Twist', '25']]) {
+      await page.fill(`input[aria-label="${name} of this joint"]`, v)
+      await page.keyboard.press('Enter')
+      assert.deepEqual(await natural(), [], `${name} ${v}`)
+      const now = await at()
+      assert.ok(Math.hypot(...now.map((x, k) => x - before[k])) < 1e-4, `${name} ${v} moved the foot`)
+    }
+  })
   await check('a tail becomes a hinge, with an end taken from the pose, and it is there after opening the file again', async () => {
     await js(() => { const { ed } = window.nekoAnimation; ed.newClip(false); ed.select(ed.rig.byKey.get('Tail2')) })
     await page.selectOption('select[aria-label="Kind of joint"]', 'hinge')
