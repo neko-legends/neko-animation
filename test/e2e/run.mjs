@@ -471,6 +471,19 @@ async function springs() {
     await page.click('text="Off in this animation"')
     assert.ok(Math.abs(await turn()) > 0.02)
   })
+  await check('a part can be picked and its spring changed while it plays', async () => {
+    await js(() => { const { ed } = window.nekoAnimation; ed.setClip({ ...ed.clip, loop: true }, 'Loop') })
+    await page.keyboard.press('Space')
+    await pick('Hatch')
+    await page.fill('input[aria-label="Speed, exact"]', '3')
+    await page.keyboard.press('Enter')
+    assert.ok(await js(() => { const { ed } = window.nekoAnimation; return ed.playing && ed.springs.find((s) => s.node.startsWith('Hatch')).speed === 3 }))
+    await page.evaluate(() => document.activeElement.blur())
+    await page.keyboard.press('Space')
+    await page.keyboard.press('Control+z')
+    await page.keyboard.press('Control+z')
+    await pick('Turret')
+  })
   await check('the feet stay exactly where they are pinned while everything swings', async () => {
     const far = await js(() => {
       const { ed } = window.nekoAnimation
@@ -480,6 +493,15 @@ async function springs() {
       return most
     })
     assert.ok(far < 1e-6, `a foot moved ${far} m`)
+    // Nor do they seem to slide because the camera runs after the body.
+    const seen = await js(() => {
+      const { ed, view } = window.nekoAnimation
+      const at = () => view.toScreen(ed.rig.nodes[ed.limbs[0].end].object.getWorldPosition(ed.rig.forward.clone()))
+      let [first, most] = [undefined, 0]
+      for (let f = 0; f <= ed.clip.length; f += 3) { ed.setFrame(f); view.redraw(); view.frame(); const p = at(); first ??= p; most = Math.max(most, Math.hypot(p.x - first.x, p.y - first.y)) }
+      return most
+    })
+    assert.ok(seen < 0.5, `a foot went ${seen} pixels across the screen`)
   })
   await check('baking gives keys and looks the same, and one undo takes them back', async () => {
     const look = () => js(() => { const { ed } = window.nekoAnimation; return [34, 45, 60, 80].map((f) => { ed.setFrame(f); return ed.rig.nodes[ed.rig.byKey.get('Turret')].object.quaternion.x }) })

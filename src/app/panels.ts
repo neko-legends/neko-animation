@@ -116,7 +116,7 @@ export function leftPanel(ed: Editor, root: HTMLElement): void {
       if (e === 'model') filter = ''
       limbs = ed.limbs
       build()
-    } else if (!ed.playing) run()
+    } else if (!ed.playing || (e !== 'frame' && e !== 'play')) run()
   })
   build()
 }
@@ -299,7 +299,8 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
 
   ed.on((e) => {
     if (e === 'model') build()
-    else if (!ed.playing) run()
+    // While it plays, only what you do changes the panel, not every frame.
+    else if (!ed.playing || (e !== 'frame' && e !== 'play')) run()
   })
   build()
 }

@@ -195,6 +195,8 @@ export class Viewport {
     this.camera.position.copy(center).addScaledVector(dir.normalize(), size * 2.05)
     this.camera.updateProjectionMatrix()
     this.orbit.update()
+    // Clicks and dots are worked out from this at once, not only after the next picture.
+    this.camera.updateMatrixWorld()
     this.stale = true
   }
 
@@ -203,8 +205,11 @@ export class Viewport {
     const { rig } = this.ed
     const i = rig.human.get('center:hips')
     if (i !== undefined) return worldPos(rig.nodes[i]!.object).setY(0)
-    // A machine goes where the part goes that carries the most others.
     if (!rig.machine) return new Vector3()
+    // A machine is where its feet are: its body may rock or kick back without going anywhere.
+    const feet = this.ed.limbs.map((l) => rig.nodes[l.end]!)
+    if (feet.length) return feet.reduce((sum, n) => sum.add(worldPos(n.object)).sub(n.restWorldP), new Vector3()).divideScalar(feet.length).setY(0)
+    // Without feet it goes where the part goes that carries the most others.
     if (this.leadOf !== rig) {
       this.leadOf = rig
       const carried = rig.nodes.map(() => 0)

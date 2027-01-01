@@ -123,8 +123,8 @@ export function springSection(ed: Editor): { el: HTMLElement; update: () => void
     body.replaceChildren(...parts)
   }
   const measure = (): void => {
-    // Not while something is dragged or plays: working it out again and again would make that jerky.
-    if (ed.dragging || ed.playing) { timer = window.setTimeout(measure, 200); return }
+    // Not while something is dragged: working it out again and again would make that jerky.
+    if (ed.dragging) { timer = window.setTimeout(measure, 200); return }
     timer = 0
     for (const r of rows) r.measure()
   }

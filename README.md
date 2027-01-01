@@ -130,7 +130,7 @@ Press **Help** in the app for the full list.
 
 ## Springs in a game
 
-A baked swing looks the same everywhere. A live one also reacts to what the player does. Export **GLB, live springs** and swing the parts yourself with `stepSpring` from [`src/core/spring-step.ts`](src/core/spring-step.ts), a small file with no imports that you can copy. It is exact for any frame time.
+A baked swing looks the same everywhere. A live one also reacts to what the player does. Export **GLB, live springs** and swing the parts yourself with `stepSpring` from [`src/core/spring-step.ts`](src/core/spring-step.ts), a small file with no imports that you can copy. It stays steady whatever the frame time is.
 
 ```js
 // Each frame, after the animation has posed the part. `spring` is one entry of part.userData.nekoSprings.
