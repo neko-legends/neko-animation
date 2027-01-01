@@ -49,11 +49,11 @@ function pose(frame, p) {
 }
 const change = (p, by) => ({ ...p, ...by })
 
-const LOW = { at: [-0.34, 0.94, 0.1], blade: [0.12, -0.3, 1], edge: [0, -1, -0.3], bend: [-0.7, -0.2, -0.7] }
+const LOW = { at: [-0.34, 0.94, 0.1], blade: [0.12, -0.3, 1], edge: [0, -1, -0.3], bend: [-0.8, 0.2, -0.58] }
 const READY = {
   hips: [0, 0.87, 0], turn: { yaw: -14 }, waist: { pitch: 6 }, chest: { pitch: 4, yaw: -6 }, head: { pitch: 2, yaw: 2 },
   leftFoot: { at: [0.13, SOLE, 0.2], yaw: 6 }, rightFoot: { at: [-0.15, SOLE, -0.2], yaw: -32, bend: [-0.45, 0, 1] },
-  leftHand: { at: [0.17, 1.14, 0.34], point: [-0.25, 0.8, 0.55], palm: [-0.9, -0.1, -0.2] }, rightHand: LOW,
+  leftHand: { at: [0.17, 1.14, 0.34], point: [-0.25, 0.8, 0.55], palm: [-0.9, -0.1, -0.2], bend: [-0.08, -0.85, -0.53] }, rightHand: LOW,
 }
 const STAND = {
   hips: [0, 0.94, 0], leftFoot: { at: [0.1, SOLE, 0], yaw: 6 }, rightFoot: { at: [-0.1, SOLE, 0], yaw: -6 },
@@ -76,24 +76,24 @@ const moves = {
       leftHand: { at: [0.16, 1.24, 0.42], point: [-0.1, 0.5, 0.9], palm: [-0.7, -0.6, 0.2] }, rightHand: { at: [-0.3, 1.52, -0.12], blade: [0.25, 0.62, -0.75], edge: [0.1, 0.75, 0.65], bend: [-1, 0.1, -0.2] } }
     const cut = { hips: [0.02, 0.8, 0.2], turn: { yaw: 6 }, waist: { pitch: 10, yaw: 4 }, chest: { pitch: 8, yaw: 6 }, head: { yaw: -4 },
       leftFoot: { at: [0.13, SOLE, 0.2], yaw: 6 }, rightFoot: { at: [-0.14, SOLE + 0.09, 0.42], yaw: -8, pitch: -6 },
-      leftHand: { at: [0.34, 1.12, 0.12], point: [0.5, -0.3, 0.7], palm: [-0.4, -0.9, 0] }, rightHand: { at: [-0.06, 1.3, 0.7], blade: [-0.12, 0.35, 0.95], edge: [0.55, -0.85, 0.2], bend: [-0.8, -0.6, 0] } }
-    const end = { hips: [0.02, 0.7, 0.42], turn: { yaw: 28 }, waist: { pitch: 16, yaw: 8 }, chest: { pitch: 12, yaw: 12 }, head: { pitch: -10, yaw: -30 },
+      leftHand: { at: [0.34, 1.12, 0.12], point: [0.5, -0.3, 0.7], palm: [-0.4, -0.9, 0] }, rightHand: { at: [-0.06, 1.3, 0.7], blade: [-0.03, 0.8, 0.6], edge: [0.48, -0.51, 0.71], bend: [-0.78, -0.59, 0.2] } }
+    const end = { hips: [0.02, 0.703, 0.4], turn: { yaw: 28 }, waist: { pitch: 16, yaw: 8 }, chest: { pitch: 12, yaw: 12 }, head: { pitch: -10, yaw: -30 },
       leftFoot: READY.leftFoot, rightFoot: { at: [-0.12, SOLE, 0.78], yaw: -4 },
-      leftHand: { at: [0.42, 0.98, 0.02], point: [0.6, -0.5, -0.4], palm: [-0.3, -0.6, 0.5] }, rightHand: { at: [0.22, 0.86, 0.78], blade: [0.72, -0.42, 0.35], edge: [0.45, -0.3, -0.85], bend: [-0.5, -0.9, 0.1] } }
-    return [...pose(0, READY), ...pose(11, wind), ...pose(15, cut), ...pose(18, end), ...pose(28, change(end, { hips: [0.02, 0.692, 0.425] })),
-      ...pose(35, change(READY, { hips: [0, 0.83, 0.18], rightFoot: { at: [-0.16, SOLE + 0.08, 0.26], yaw: -20, pitch: 6 }, rightHand: up(LOW, [0.12, 0.04, 0.12]) })), { do: 'pose', action: 'copy', frame: 0, to: [42, 50] },
+      leftHand: { at: [0.42, 0.98, 0.02], point: [0.6, -0.5, -0.4], palm: [-0.3, -0.6, 0.5], bend: [0, -0.93, 0.37] }, rightHand: { at: [0.22, 0.86, 0.78], blade: [0.9, 0.12, 0.42], edge: [0.42, -0.3, -0.85], bend: [-0.7, -0.16, 0.69] } }
+    return [...pose(0, READY), ...pose(11, wind), ...pose(15, cut), ...pose(18, end), ...pose(28, change(end, { hips: [0.02, 0.695, 0.4] })),
+      ...pose(35, change(READY, { hips: [0, 0.83, 0.18], rightFoot: { at: [-0.16, SOLE + 0.08, 0.26], yaw: -20, pitch: 6 }, rightHand: { at: [-0.3, 0.98, 0.2], blade: [0.02, -0.21, 0.98], edge: [0, -1, -0.21], bend: [-0.8, 0, -0.6] } })), { do: 'pose', action: 'copy', frame: 0, to: [42, 50] },
       // The stepping foot is off the floor before it goes anywhere.
       ...[[12, 0.05, -0.16], [17, 0.035, 0.7], [29, 0.04, 0.75], [41, 0.03, -0.17]].map(([frame, y, z]) => ({ do: 'reach', frame, limb: 'right-foot', to: [-0.14, SOLE + y, z] })),
       { do: 'tween', frame: 5, ease: 'out' }, { do: 'tween', frame: 13, ease: 'in' }, { do: 'tween', frame: 16, ease: 'out' }, { do: 'tween', frame: 22, ease: 'smooth' }]
   }, pins: [['left-foot', 0], ['right-foot', 0, 11], ['right-foot', 18, 28], ['right-foot', 42]] },
   Backflip: { length: 48, loop: false, steps: () => {
-    const crouch = change(READY, { hips: [0, 0.56, -0.02], waist: { pitch: 22 }, chest: { pitch: 16 }, head: { pitch: -14 }, leftHand: { at: [0.38, 0.66, -0.36] }, rightHand: { at: [-0.44, 0.74, -0.32], blade: [-0.4, 0.05, -1], edge: [-0.2, 1, 0] } })
+    const crouch = change(READY, { hips: [0, 0.57, -0.12], waist: { pitch: 27 }, chest: { pitch: 16 }, head: { pitch: -14 }, leftHand: { at: [0.38, 0.66, -0.36], point: [0.64, -0.73, -0.25], palm: [-0.76, -0.59, -0.26], bend: [0.84, 0.53, 0.1] }, rightHand: { at: [-0.44, 0.74, -0.32], blade: [-0.25, 0.17, -0.95], edge: [-0.89, 0.35, 0.3], bend: [0.68, -0.73, 0] } })
     const launch = { hips: [0, 0.99, -0.02], waist: { pitch: -6 }, chest: { pitch: -8 }, head: { pitch: -12 }, leftFoot: { at: [0.12, 0.17, 0], pitch: 40 }, rightFoot: { at: [-0.13, 0.15, -0.06], pitch: 40 },
-      leftHand: { at: [0.3, 1.72, 0.12], bend: [1, 0, -0.2] }, rightHand: { at: [-0.34, 1.68, 0.1], blade: [-0.35, 0.9, 0.25], edge: [0, -0.2, 1], bend: [-1, 0, -0.2] } }
+      leftHand: { at: [0.3, 1.72, 0.12], bend: [1, 0, -0.2] }, rightHand: { at: [-0.34, 1.68, 0.1], blade: [0, 1, -0.05], edge: [0, 0.05, 1], bend: [-0.86, -0.43, -0.25] } }
     const tuck = { hips: [0, 0.98, 0], turn: { pitch: 4 }, waist: { pitch: 26 }, chest: { pitch: 22 }, head: { pitch: 26 }, leftFoot: { at: [0.12, 0.66, 0.14], pitch: 45 }, rightFoot: { at: [-0.12, 0.62, 0.1], pitch: 45 },
-      leftHand: { at: [0.25, 0.8, 0.42] }, rightHand: { at: [-0.5, 1.02, 0.16], blade: [-1, 0.1, -0.25], edge: [0, -1, 0] } }
-    const land = change(READY, { hips: [0, 0.48, -0.04], waist: { pitch: 28 }, chest: { pitch: 18 }, head: { pitch: -24 }, leftHand: { at: [0.3, 0.42, 0.42], point: [0, -0.4, 1], palm: [0, -1, -0.4] }, rightHand: { at: [-0.52, 0.92, -0.26], blade: [-0.75, 0.5, -0.5], edge: [0, 0.8, 0.5], bend: [-0.8, 0.2, -0.5] } })
-    return [...pose(0, READY), ...pose(8, crouch), ...pose(12, launch), ...pose(20, tuck), ...pose(30, land), ...pose(35, change(land, { hips: [0, 0.5, -0.03] })), { do: 'pose', action: 'copy', frame: 0, to: [48] },
+      leftHand: { at: [0.25, 0.8, 0.42] }, rightHand: { at: [-0.5, 1.02, 0.16], blade: [-1, 0.1, -0.25], edge: [0, -1, 0], bend: [0, -0.3, -0.95] } }
+    const land = change(READY, { hips: [0, 0.51, -0.16], waist: { pitch: 34 }, chest: { pitch: 18 }, head: { pitch: -24 }, leftHand: { at: [0.3, 0.42, 0.42], point: [0, -0.4, 1], palm: [0, -1, -0.4] }, rightHand: { at: [-0.52, 0.92, -0.26], blade: [-0.98, -0.18, 0.06], edge: [-0.17, 0.7, -0.68], bend: [0.16, 0.98, -0.05] } })
+    return [...pose(0, READY), ...pose(8, crouch), ...pose(12, launch), ...pose(20, tuck), ...pose(30, land), ...pose(35, change(land, { hips: [0, 0.53, -0.15] })), { do: 'pose', action: 'copy', frame: 0, to: [48] },
       { do: 'tween', frame: 10, ease: 'in' }, { do: 'spin', kind: 'backflip', from: 12, to: 30, hop: 0.75, softness: 0.25, travel: [0, 0, -1.1] }]
   }, pins: [['left-foot', 30], ['right-foot', 30], ['left-foot', 0, 11], ['right-foot', 0, 11]] },
   'Count to five': { length: 80, loop: false, noSword: true, steps: () => {
@@ -105,9 +105,9 @@ const moves = {
       { do: 'face', frame: 50, shapes: { smile: 0 } }, { do: 'face', frame: 60, shapes: { smile: 0.8 } }, { do: 'pose', action: 'copy', frame: 60, to: [68] }, { do: 'pose', action: 'copy', frame: 0, to: [80] }]
   }, pins: [['left-foot', 0], ['right-foot', 0]] },
   Greeting: { length: 80, loop: false, noSword: true, steps: () => {
-    const palms = (y, z) => ({ leftHand: { at: [0.022, y, z], shape: 'Open', point: [0, 1, 0.12], palm: [-1, 0, 0], bend: [1, -0.6, 0] }, rightHand: { at: [-0.022, y, z], shape: 'Open', point: [0, 1, 0.12], palm: [1, 0, 0], bend: [-1, -0.6, 0] } })
-    const together = change(STAND, palms(1.2, 0.27))
-    const bow = change(STAND, { hips: [0, 0.93, -0.09], turn: { pitch: 20 }, waist: { pitch: 10 }, chest: { pitch: 6 }, head: { pitch: 14 }, ...palms(1.02, 0.42) })
+    const palms = (y, z, tip = 0.15) => ({ leftHand: { at: [0.022, y, z], shape: 'Open', point: [0, 1, tip], palm: [-1, 0, 0], bend: [1, -0.6, 0] }, rightHand: { at: [-0.022, y, z], shape: 'Open', point: [0, 1, tip], palm: [1, 0, 0], bend: [-1, -0.6, 0] } })
+    const together = change(STAND, palms(1.23, 0.27))
+    const bow = change(STAND, { hips: [0, 0.93, -0.09], turn: { pitch: 20 }, waist: { pitch: 10 }, chest: { pitch: 6 }, head: { pitch: 14 }, ...palms(1.15, 0.42, 0.4) })
     return [...pose(0, STAND), ...pose(18, together), ...pose(26, together), ...pose(42, bow), ...pose(50, bow), ...pose(64, together), { do: 'pose', action: 'copy', frame: 0, to: [80] },
       ...[[26, 0], [40, 1], [52, 1], [62, 0]].map(([frame, blink]) => ({ do: 'face', frame, shapes: { blink } }))]
   }, pins: [['left-foot', 0], ['right-foot', 0]] },
@@ -137,7 +137,7 @@ function gait({ length, step, height, bob, lift, lean, sway, arm, hand }) {
     const out1 = { hips: [sway * Math.sin(2 * Math.PI * (u + 0.02)), height - bob * Math.cos(4 * Math.PI * (u - 0.03)), 0], turn: { yaw: -7 * swing, pitch: lean * 0.4 }, waist: { pitch: lean * 0.3, yaw: 5 * swing }, chest: { pitch: lean * 0.3, yaw: 8 * swing }, head: { pitch: -lean * 0.7, yaw: -5 * swing },
       leftFoot: foot(u, 1), rightFoot: foot(u + 0.5, -1),
       leftHand: { at: [0.27, hand - 0.03 * swing, 0.06 - arm * swing], shape: 'Relaxed', bend: [0.35, -0.3, -1] },
-      rightHand: { at: [-0.3, hand - 0.02 + 0.02 * swing, 0.02 + arm * 0.6 * swing], blade: [-0.05, -0.45, 1], edge: [0, -1, -0.45], bend: [-0.45, -0.2, -1] } }
+      rightHand: { at: [-0.3, hand - 0.02 + 0.02 * swing, 0.02 + arm * 0.6 * swing], blade: [-0.05, -0.45, 1], edge: [0, -1, -0.45], bend: [-0.87, 0.17, -0.47] } }
     out.push(...pose(f, out1))
   }
   return [...out, { do: 'pose', action: 'copy', frame: 0, to: [length] }]
@@ -186,7 +186,7 @@ function run(length) {
       // One forearm guards the chin, eyes free.
       leftHand: { at: [0.03 + 0.01 * s, 1.145 - 0.022 * bounce(0.05), 0.6], shape: 'Relaxed', point: [-1, 0.12, 0.05], palm: [0.1, -0.35, -1], bend: [1, -0.1, 0.35] },
       // The sword arm hangs loose behind and follows a little late.
-      rightHand: { at: [-0.42 - 0.02 * s, 0.975 - 0.035 * bounce(0.1), -0.2 + 0.03 * s], blade: [-0.6 - 0.05 * s, -0.16 + 0.07 * bounce(0.16), -0.7], edge: [-0.1, -0.6, -0.79], bend: [-0.45, 0.7, -0.3] },
+      rightHand: { at: [-0.42 - 0.02 * s, 0.975 - 0.035 * bounce(0.1), -0.2 + 0.03 * s], blade: [-0.88 - 0.04 * s, 0.18 + 0.05 * bounce(0.16), -0.42], edge: [0.2, -0.72, -0.66], bend: [0.3, 0.72, -0.62] },
     }))
   }
   return [...out, { do: 'pose', action: 'copy', frame: 0, to: [length] }]
