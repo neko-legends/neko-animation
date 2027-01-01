@@ -311,17 +311,19 @@ export class Editor {
   private write(changes: readonly [number, Channel][], label: string, within = false): void {
     const f = this.wholeFrame
     if (!within) this.forgetStops()
-    if (this.playing) this.setPlaying(false)
     this.rig.root.updateMatrixWorld(true)
+    const values = this.asKeys(changes, within)
+    // Only now: when it stops it shows the frame anew, without the change.
+    if (this.playing) this.setPlaying(false)
     if (!this.autoKey) {
-      for (const [i, c, value] of this.asKeys(changes, within)) this.pending.set(trackId(this.rig.nodes[i]!.key, c), value)
+      for (const [i, c, value] of values) this.pending.set(trackId(this.rig.nodes[i]!.key, c), value)
       this.dirty = true
       this.emit('doc')
       return
     }
     let clip = this.clip
     const spread = this.spread(f)
-    for (const [i, c, value] of this.asKeys(changes, within)) {
+    for (const [i, c, value] of values) {
       const id = trackId(this.rig.nodes[i]!.key, c)
       const rest = restValue(this.rig, i, c)
       if (!spread) { clip = C.writeKey(clip, id, f, value, rest); continue }

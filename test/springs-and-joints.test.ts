@@ -343,6 +343,22 @@ describe('the editor with both', () => {
     }
   }, 40000)
 
+  it('a number typed while it plays is the number of its key', () => {
+    const { ed, i } = kicker()
+    for (const spring of [true, false]) {
+      if (!spring) ed.removeSpring(ed.springsOf(i)[0]!.id)
+      ed.setFrame(20)
+      ed.setPlaying(true)
+      ed.tick(0.123)
+      ed.turnJoint(i, 'Bend', 47)
+      expect(ed.playing).toBe(false)
+      expect(ed.frame % 1).toBe(0)
+      expect(ed.clip.tracks[`${ed.rig.nodes[i]!.key}|q`]!.some((k) => k.f === ed.frame)).toBe(true)
+      expect(ed.readJoint(i)[0]!.value).toBeCloseTo(47, 3)
+      ed.undo()
+    }
+  })
+
   it('baked keys keep the knee natural, and the file remembers springs and joints', async () => {
     const { ed, i } = kicker()
     ed.setJoint(i, { kind: 'hinge', axis: [1, 0, 0], from: 2, to: 120 })
