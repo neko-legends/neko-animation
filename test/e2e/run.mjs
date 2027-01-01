@@ -418,13 +418,14 @@ async function springs() {
   const pick = async (name) => { await page.fill('input[type=search] >> nth=0', name); await page.click('.tree button:visible') }
   // Without a graphics card, playing leaves seconds of pictures waiting to be drawn, and every click waits behind them.
   const drawn = () => js(() => { const gl = window.nekoAnimation.view.renderer.getContext(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)) })
+  const step = (name, fn) => check(name, async () => { await drawn(); await fn() })
   // The words follow a moment after the last change, or later when the computer is busy.
   const swing = async (unlike) => {
     await page.waitForFunction((unlike) => { const t = document.querySelector('.spring .measured')?.textContent; return t && t !== unlike }, unlike)
     return page.innerText('.spring .measured')
   }
   let file
-  await check('the walker opens with a button, and a click on a part selects that part', async () => {
+  await step('the walker opens with a button, and a click on a part selects that part', async () => {
     await page.click('#top >> text="Machine"')
     await page.selectOption('select[aria-label="Animation"]', { label: 'Fire' })
     const at = await js(() => {
@@ -437,7 +438,7 @@ async function springs() {
     await page.mouse.click(...at)
     assert.equal(await page.innerText('#right h2 >> nth=0'), 'Front left shin')
   })
-  await check('a spring is changed with the mouse in one undo step, and the numbers follow', async () => {
+  await step('a spring is changed with the mouse in one undo step, and the numbers follow', async () => {
     await pick('Turret')
     const before = await swing()
     assert.match(before, /Swings up to \d/)
@@ -459,7 +460,7 @@ async function springs() {
     await page.keyboard.press('Control+z')
     await page.waitForFunction((t) => document.querySelector('.spring .measured').textContent === t, before)
   })
-  await check('a spring is added, seen while it plays, switched off and removed', async () => {
+  await step('a spring is added, seen while it plays, switched off and removed', async () => {
     const turn = () => js(() => { const { ed } = window.nekoAnimation; ed.setFrame(48); return ed.rig.nodes[ed.rig.byKey.get('Turret')].object.quaternion.x })
     assert.ok(Math.abs(await turn()) > 0.02)
     await page.click('.spring >> text="Remove"')
@@ -476,7 +477,7 @@ async function springs() {
     await page.click('text="Off in this animation"')
     assert.ok(Math.abs(await turn()) > 0.02)
   })
-  await check('a part can be picked and its spring changed while it plays', async () => {
+  await step('a part can be picked and its spring changed while it plays', async () => {
     await js(() => { const { ed } = window.nekoAnimation; ed.setClip({ ...ed.clip, loop: true }, 'Loop') })
     await page.keyboard.press('Space')
     await pick('Hatch')
@@ -490,7 +491,7 @@ async function springs() {
     await drawn()
     await pick('Turret')
   })
-  await check('the feet stay exactly where they are pinned while everything swings', async () => {
+  await step('the feet stay exactly where they are pinned while everything swings', async () => {
     const far = await js(() => {
       const { ed } = window.nekoAnimation
       let most = 0
@@ -509,7 +510,7 @@ async function springs() {
     })
     assert.ok(seen < 0.5, `a foot went ${seen} pixels across the screen`)
   })
-  await check('baking gives keys and looks the same, and one undo takes them back', async () => {
+  await step('baking gives keys and looks the same, and one undo takes them back', async () => {
     const look = () => js(() => { const { ed } = window.nekoAnimation; return [34, 45, 60, 80].map((f) => { ed.setFrame(f); return ed.rig.nodes[ed.rig.byKey.get('Turret')].object.quaternion.x }) })
     const live = await look()
     const before = await js(() => JSON.stringify(window.nekoAnimation.ed.clip))
@@ -521,13 +522,14 @@ async function springs() {
     await page.keyboard.press('Control+z')
     assert.equal(await js(() => JSON.stringify(window.nekoAnimation.ed.clip)), before)
   })
-  await check('a machine without bones opens from a file, and its exported file moves like the window', async () => {
+  await step('a machine without bones opens from a file, and its exported file moves like the window', async () => {
     const [down] = await Promise.all([page.waitForEvent('download'), page.click('#top >> text="Export"')])
     file = path.join(tmp, 'walker.glb')
     await down.saveAs(file)
     page.once('dialog', (d) => d.accept())
     const where = () => js(() => { const { ed } = window.nekoAnimation; ed.openClip(ed.clips.find((c) => c.name === 'Fire').id); return [20, 50, 75].map((f) => { ed.setFrame(f); return ed.rig.nodes.find((n) => n.label.replace('_', ' ') === 'Antenna 6').object.getWorldPosition(ed.rig.forward.clone()).toArray() }) })
     const before = await where()
+    await drawn()
     await page.setInputFiles('#file', file)
     await page.waitForFunction(() => window.nekoAnimation.ed.model.file.name === 'walker.glb')
     // The file also has the holder that all parts stand in.
@@ -535,7 +537,7 @@ async function springs() {
     const after = await where()
     before.forEach((p, k) => p.forEach((x, c) => assert.ok(Math.abs(x - after[k][c]) < 1e-3, `${x} and ${after[k][c]}`)))
   })
-  await check('dropping a model without bones asks whether to open it or to hold it', async () => {
+  await step('dropping a model without bones asks whether to open it or to hold it', async () => {
     page.once('dialog', (d) => d.accept())
     await page.click('#top >> text="Mannequin"')
     const drop = () => js((data) => {
