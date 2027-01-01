@@ -39,6 +39,8 @@ If a bent arm or leg looks wrong on your character, compare it with a picture th
 - **The coloured OpenPose skeleton.** Show it on the character and drag its dots to pose. Save it as PNG or JSON for image tools that use it (ControlNet and others), or open one, with 18 or 25 body points and with hands, to take its pose.
 - **Imports animations from other files onto your character.** Press Import or drop FBX, GLB or VRM files on the window, many at once if you like. They can be made for a different skeleton: other bone names (Mixamo, 3ds Max Biped, Unreal, Rigify and more), other proportions, arms out or down when built. Standing feet stay standing, and hands that hold one handle stay together. Then edit them like your own.
 - **Props:** put the built-in sword, or your own GLB or FBX model, in a hand or on any bone, and close the fingers around it. It is exported with the character.
+- **Springs.** Select a turret, an antenna, a tail or a body and press **Add spring**: it swings after every move and comes to rest, in every animation, and your keys stay as they are. **Speed** is how many swings it makes each second, **Bounce** how long it swings on, **Amount** how far. A pinned foot holds still while the body above it bounces. The swing is part of every export, or **Bake to keys** turns it into keys you can edit.
+- **Machines without bones.** A GLB or FBX made of separate parts opens as a machine: click any part to turn it, move it, key it or give it a spring, and export into the same file. Press **Machine** for a little walker with a turret, its springs and two animations. It is made in code and free to use (MIT).
 - **Action tools for fights and stunts.** Hold Shift and drag along the ruler to choose frames, then use the Action panel:
   - **Spin or flip:** the whole body goes round or over, also on a tilted circle, while arms and legs keep doing what they do.
   - **Speed**, and **Pause on a hit**, so a hit has weight.
@@ -49,8 +51,9 @@ If a bent arm or leg looks wrong on your character, compare it with a picture th
   - **Find the fastest moment** of a hand or a blade, where a hit or a throw belongs.
 - **Corrects recorded motion.** Imported animation has a key on every frame. Beside Key pose, choose whether a change counts for this frame, for the frames around it, or for all the chosen frames, added on top or held exactly.
 - **Props change hands.** A sword stays on the hips until it is drawn, a thrown knife is gone: choose the frames, then Leave here or Hide. The exported file does the same.
-- **Exports GLB, VRM and FBX**, for Unity, Unreal, Godot, Blender, Maya or the web. Pins and IK are baked into normal bone keys, so the motion plays the same everywhere.
+- **Exports GLB, VRM and FBX**, for Unity, Unreal, Godot, Blender, Maya or the web. Pins and IK are baked into normal bone keys, so the motion plays the same everywhere. Springs are too.
   - **GLB / VRM:** the animation is written into your original file, so materials, textures and VRM data stay exactly as they were.
+  - **GLB, live springs:** the same file with the swing left out and the settings of each spring in the `extras` of its part, for a game that swings them by itself. See [Springs in a game](#springs-in-a-game).
   - **FBX:** the model with its skeleton, skin weights, face shapes and textures inside, and one take for each animation.
   - **FBX, animation only:** just the skeleton and its takes, for a character your game already has.
 - **Saves projects** as one `.nekoanim` file with the model inside, and remembers your last session.
@@ -68,6 +71,8 @@ Install it from [Neko Legends Control Center](https://github.com/neko-legends/ne
 ## AI assistants
 
 An AI can use the whole app, not only a part of it: open and export files, pose, IK, pins, hands, faces, keys, tweens and easing, several animations, undo. It can also **look** at its work (`picture` gives one sheet of the frames and sides it asks for) and **measure** it (`check` finds feet that slide or sink, pins out of reach, jumps, and loops that do not meet). `import` and `prop` bring in ready-made motion and put things in hands. `spin`, `speed`, `cut`, `travel`, `face_way`, `borrow`, `join`, `keep_still` and `measure` build action moves; `turn`, `reach`, `move` and `hand` take `over`, `fade` and `hold` to correct recorded motion.
+
+`spring` adds, changes, lists, removes and bakes springs, and answers with what it measured: how far the part swings, how many seconds until it is calm, and whether it still moves on the last frame. `open` with `character: "machine"` opens the walker.
 
 It can also pose from pictures. `reference` puts a picture on a frame and shows it under a grid with pixel numbers, `pose_from` takes the places of the joints, and `compare` shows the picture, the character through the same camera, and both on top of each other. Generate a before and an after picture, let the AI pose the first and last frame, and the move between them is done. `skeleton` saves the coloured skeleton of any frame, to make more pictures from.
 
@@ -117,9 +122,27 @@ Press **Help** in the app for the full list.
 - An animation file without a model needs a resting pose (standing, arms out or down) to be matched to another skeleton. Most have one. If the app says it is missing, import the file together with a T-pose file from the same pack.
 - When two hands hold one handle, they stay the same distance apart as in the original. If your prop is a different size, adjust the second hand yourself.
 - Animations you import stay under their own licence. Check it before you share an exported file.
-- Hair and cloth physics do not run in the editor.
+- Springs swing parts and bones, also a row of them like a tail or a lock of hair. They do not collide with anything, and there is no cloth.
+- Each part of a machine turns about its own origin. If a file has all origins in one place, set them in the program it was made in.
+- Springs in exported files were checked with Three.js and Blender, not yet in Unity.
 - “FBX, animation only” has no props in it, so a sword that changes hands needs GLB or the full FBX.
 - Raise the frame rate to 60 before adding a fast spin or flip.
+
+## Springs in a game
+
+A baked swing looks the same everywhere. A live one also reacts to what the player does. Export **GLB, live springs** and swing the parts yourself with `stepSpring` from [`src/core/spring-step.ts`](src/core/spring-step.ts), a small file with no imports that you can copy. It is exact for any frame time.
+
+```js
+// Each frame, after the animation has posed the part. `spring` is one entry of part.userData.nekoSprings.
+part.updateWorldMatrix(true, false)
+const q = part.getWorldQuaternion(new Quaternion())
+const p = part.getWorldPosition(new Vector3())
+const arm = part.localToWorld(new Vector3(...spring.middle)).sub(p)
+state = stepSpring(state, { q: q.toArray(), p: p.toArray(), arm: arm.toArray(), spread: spring.spread }, spring, dt)
+// state.x is the swing in the scene: for kind "turn" an axis with its length in radians, for "move" a distance. Multiply it by spring.amount.
+```
+
+Start with `state = CALM`. With `chain`, step every piece that hangs from the part too: each with its own `q`, but with `p` and `arm` of the first piece, and its `speed` times 0.94 for each piece before it. Animations that swing by themselves already list their parts in `nekoSpringsOff`.
 
 ## Free ninja and sword
 
