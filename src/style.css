@@ -114,6 +114,12 @@ input[type='number']::-webkit-inner-spin-button { display: none; }
 .fields > select { flex: 1; min-width: 0; max-width: 100%; }
 .fields .num input { width: 48px; padding-inline: 6px; }
 .action { margin-top: 8px; }
+.reading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.reading .num span { width: 52px; }
+.joints .hint.bad { margin: 2px 0 6px; }
+.joint-setup .fields .num span { min-width: 46px; }
+.faults { display: grid; gap: 4px; }
+.faults button { justify-content: flex-start; text-align: left; white-space: normal; }
 .prop { margin-bottom: 10px; }
 .prop strong { display: block; margin-bottom: 6px; font-weight: 500; overflow-wrap: anywhere; }
 #choose .row { margin: 12px 0 0; }

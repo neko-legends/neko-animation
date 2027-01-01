@@ -7,6 +7,8 @@ import { launch } from './browser.mjs'
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-animation-e2e-'))
 let passed = 0
+/** A camera that was just moved only counts for the handles once it has been drawn. */
+const drawn = (page) => page.evaluate(async () => { for (let k = 0; k < 2; k++) await new Promise((r) => requestAnimationFrame(r)) })
 const check = async (name, fn) => {
   await fn()
   passed++
@@ -177,6 +179,7 @@ async function editing() {
     await page.keyboard.press('1')
     await page.keyboard.press('o')
     await page.waitForTimeout(150)
+    await drawn(page)
     const at = (n) => js((n) => { const p = window.nekoAnimation.view.skeleton().body[n]; const b = document.querySelector('#view').getBoundingClientRect(); return { x: p[0] + b.x, y: p[1] + b.y } }, n)
     for (const [name, dx, dy, close] of [['left_wrist', -60, 40, 4], ['nose', 18, 0, 6], ['left_hip', 25, 10, 6]]) {
       const a = await at(name)
@@ -420,7 +423,155 @@ async function noGraphics() {
   await close()
 }
 
-const results = await Promise.allSettled([editing(), files(), ninja(), noGraphics()])
+/** Joints that keep to how far they go. Set LOOK to a folder to see what it looks like. */
+async function joints() {
+  const { page, close, errors } = await launch({ fresh: false })
+  const js = (fn, arg) => page.evaluate(fn, arg)
+  const look = (name) => (process.env.LOOK ? page.screenshot({ path: path.join(process.env.LOOK, `${name}.png`) }) : undefined)
+  /** Where a joint is on the screen, with nothing selected, so the arrows of the gizmo are not in the way. */
+  const spot = (slot) => drawn(page).then(() => js(async (slot) => {
+    const { ed, view } = window.nekoAnimation
+    ed.select(-1)
+    const i = ed.rig.human.get(slot)
+    const p = view.joints().find((j) => j.i === i)
+    const box = document.querySelector('#view').getBoundingClientRect()
+    return { x: p.x + box.x, y: p.y + box.y }
+  }, slot))
+  /** How a limb is bent, worked out from where its joints are, in the directions the upper piece was built in. Minus is backwards. */
+  const bend = (side, kind) => js(([side, kind]) => {
+    const { ed } = window.nekoAnimation
+    const arm = kind === 'elbow'
+    const [u, l, e] = (arm ? ['upperArm', 'lowerArm', 'hand'] : ['upperLeg', 'lowerLeg', 'foot']).map((p) => ed.rig.nodes[ed.rig.human.get(`${side}:${p}`)])
+    const at = (n) => n.object.getWorldPosition(n.restWorldP.clone())
+    const turn = u.object.getWorldQuaternion(u.restWorldQ.clone()).multiply(u.restWorldQ.clone().invert())
+    const line = at(l).sub(at(u)).normalize()
+    const piece = at(e).sub(at(l)).normalize()
+    const closes = ed.rig.forward.clone().multiplyScalar(arm ? 1 : -1).applyQuaternion(turn)
+    return (Math.atan2(piece.dot(closes), piece.dot(line)) * 180) / Math.PI
+  }, [side, kind])
+  const natural = () => js(() => { const { ed } = window.nekoAnimation; return ed.limits.nodes.filter((i) => ed.limits.tooFar(i)).map((i) => ed.limits.nameOf(i)) })
+  const field = 'input[aria-label="Bend of this joint"]'
+
+  await js(() => window.nekoAnimation.ed.newClip(false))
+  await check('a hand pulled behind the back or through the body keeps a natural arm', async () => {
+    for (const [view, to] of [['3', [[200, 30], [260, 160], [-20, 200], [-240, -60]]], ['1', [[-260, 60], [-330, -120], [-90, 130]]]]) {
+      await page.keyboard.press(view)
+      await page.waitForTimeout(150)
+      for (const [dx, dy] of to) {
+        const a = await spot('left:hand')
+        await page.mouse.move(a.x, a.y)
+        await page.mouse.down()
+        for (let k = 1; k <= 12; k++) {
+          await page.mouse.move(a.x + (dx * k) / 12, a.y + (dy * k) / 12)
+          assert.deepEqual(await natural(), [], `view ${view} ${dx}, ${dy} step ${k}`)
+          assert.ok((await bend('left', 'elbow')) > -6, `elbow at ${await bend('left', 'elbow')}`)
+        }
+        if (dx === 260) await look('hand-behind')
+        await page.mouse.up()
+      }
+    }
+    // Far behind there is no natural way, so it stops short and says so.
+    await page.keyboard.press('3')
+    await page.waitForTimeout(150)
+    const a = await spot('left:hand')
+    await page.mouse.move(a.x, a.y)
+    await page.mouse.down()
+    await page.mouse.move(a.x + 400, a.y - 40, { steps: 8 })
+    assert.equal(await js(() => window.nekoAnimation.ed.short), 'left-hand')
+    await page.mouse.up()
+  })
+  await check('a foot pulled anywhere never bends its knee backwards', async () => {
+    for (const [dx, dy] of [[-250, -260], [300, 40], [60, -300], [-60, 250]]) {
+      const a = await spot('left:foot')
+      await page.mouse.move(a.x, a.y)
+      await page.mouse.down()
+      for (let k = 1; k <= 10; k++) {
+        await page.mouse.move(a.x + (dx * k) / 10, a.y + (dy * k) / 10)
+        assert.ok((await bend('left', 'knee')) > -6, `knee at ${await bend('left', 'knee')}`)
+      }
+      await page.mouse.up()
+    }
+    assert.deepEqual(await natural(), [])
+  })
+  await check('200 degrees for a knee stops at its limit, and the panel says so', async () => {
+    await js(() => window.nekoAnimation.ed.newClip(false))
+    const knee = await spot('left:lowerLeg')
+    await page.mouse.click(knee.x, knee.y)
+    await page.fill(field, '60')
+    await page.keyboard.press('Enter')
+    assert.ok(Math.abs((await bend('left', 'knee')) - 60) < 4, `${await bend('left', 'knee')}`)
+    assert.equal(await page.isVisible('.joints [role="status"]'), false)
+    await look('knee-60')
+    await page.fill(field, '200')
+    await page.keyboard.press('Enter')
+    assert.ok(Math.abs((await bend('left', 'knee')) - 160) < 4, `${await bend('left', 'knee')}`)
+    assert.equal(await page.inputValue(field), '160')
+    assert.match(await page.innerText('.joints [role="status"]'), /Left knee bends too far: stopped at 160°, 40° short/)
+    await look('knee-200')
+    await page.fill(field, '-90')
+    await page.keyboard.press('Enter')
+    assert.ok((await bend('left', 'knee')) > -6)
+  })
+  await check('without “Keep joints natural” it goes where it is told', async () => {
+    await page.click('text=Keep joints natural')
+    await page.fill(field, '-90')
+    await page.keyboard.press('Enter')
+    assert.ok(Math.abs((await bend('left', 'knee')) + 90) < 4, `${await bend('left', 'knee')}`)
+    assert.equal(await page.isDisabled('.joints button:has-text("Check")'), true)
+    await page.click('text=Keep joints natural')
+    // Switching it on changes nothing by itself.
+    assert.ok(Math.abs((await bend('left', 'knee')) + 90) < 4)
+  })
+  await check('Check names the broken knee, Fix joints repairs it, and one undo brings it back', async () => {
+    await page.click('.joints button:has-text("Check")')
+    assert.match(await page.innerText('.faults'), /Left knee bends backwards/)
+    await look('check')
+    const before = await js(() => JSON.stringify(window.nekoAnimation.ed.clip.tracks))
+    await page.click('.joints button:has-text("Fix joints")')
+    assert.ok((await bend('left', 'knee')) > -6)
+    assert.equal(await js(() => window.nekoAnimation.ed.canUndo), 'Fix joints')
+    assert.equal(await page.locator('.faults button').count(), 0)
+    await page.keyboard.press('Control+z')
+    assert.equal(await js(() => JSON.stringify(window.nekoAnimation.ed.clip.tracks)), before)
+  })
+  await check('a tail becomes a hinge, with an end taken from the pose, and it is there after opening the file again', async () => {
+    await js(() => { const { ed } = window.nekoAnimation; ed.newClip(false); ed.select(ed.rig.byKey.get('Tail2')) })
+    await page.selectOption('select[aria-label="Kind of joint"]', 'hinge')
+    await page.selectOption('select[aria-label="Direction"]', '1')
+    await page.fill('input[aria-label="Turn of this joint"]', '35')
+    await page.keyboard.press('Enter')
+    await page.click('.joint-setup .fields:nth-child(3) button')
+    await page.fill('input[aria-label="From, counted from the resting pose"]', '-10')
+    await page.keyboard.press('Enter')
+    await page.fill('input[aria-label="Turn of this joint"]', '90')
+    await page.keyboard.press('Enter')
+    assert.equal(await page.inputValue('input[aria-label="Turn of this joint"]'), '35')
+    await look('hinge')
+    const kept = await js(async () => { const { ed, view } = window.nekoAnimation; await ed.openProject(ed.saveProject(), view.renderer); return ed.jointOf(ed.rig.byKey.get('Tail2')) })
+    assert.deepEqual(kept, { kind: 'hinge', axis: [0, 1, 0], from: -10, to: 35 })
+  })
+  await check('a slider moves with the move tool, along its direction and no further', async () => {
+    await js(() => { const { ed } = window.nekoAnimation; ed.select(ed.rig.byKey.get('Tail3')) })
+    await page.selectOption('select[aria-label="Kind of joint"]', 'slider')
+    await page.fill('input[aria-label="Slide of this joint"]', '50')
+    await page.keyboard.press('Enter')
+    assert.equal(await page.inputValue('input[aria-label="Slide of this joint"]'), '10')
+    assert.match(await page.innerText('.joints [role="status"]'), /stopped at 10 cm/)
+    await look('slider')
+    for (const kind of ['ball', 'fixed', 'free']) await page.selectOption('select[aria-label="Kind of joint"]', kind)
+    assert.equal(await js(() => window.nekoAnimation.ed.jointOf(window.nekoAnimation.ed.selected)), undefined)
+  })
+  await check('the last session keeps the joints', async () => {
+    await page.waitForTimeout(1100)
+    await page.reload()
+    await page.waitForSelector('body.ready')
+    await page.waitForFunction(() => window.nekoAnimation.ed.jointOf(window.nekoAnimation.ed.rig.byKey.get('Tail2'))?.kind === 'hinge')
+  })
+  assert.deepEqual(errors, [])
+  await close()
+}
+
+const results = await Promise.allSettled([editing(), files(), ninja(), joints(), noGraphics()])
 fs.rmSync(tmp, { recursive: true, force: true })
 const failed = results.filter((r) => r.status === 'rejected')
 for (const f of failed) console.error('FAILED', f.reason)

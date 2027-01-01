@@ -8,6 +8,7 @@ import { trackId, type Ease } from '../core/types'
 import { actionSection } from './action'
 import { h, icon, toast } from './dom'
 import type { Editor } from './editor'
+import { jointSection } from './joints'
 
 type Update = () => void
 
@@ -123,8 +124,9 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
   const build = (): void => {
     updates = []
     const action = actionSection(ed)
-    updates.push(action.update)
-    root.replaceChildren(boneSection(), poseSection(), action.el, ...handSection(), propSection(), ...faceSection())
+    const joints = jointSection(ed)
+    updates.push(action.update, joints.update)
+    root.replaceChildren(boneSection(), joints.el, poseSection(), action.el, ...handSection(), propSection(), ...faceSection())
     run()
   }
 
