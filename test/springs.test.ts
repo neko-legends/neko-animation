@@ -120,6 +120,16 @@ describe('springs', () => {
     expect(Math.abs(end[9]! - end[0]!)).toBeGreaterThan(5 * DEG)
   })
 
+  it('a chain that swings by its place: each piece is off by its own distance, not by all of those before it too', () => {
+    const rig = tail()
+    const clip = clipOf(60, 2, { 'T0|p': (t) => [0.3 * smooth((t - 0.2) / 0.2), 0, 0] })
+    const m = swing(rig, clip, [spring('T0', { kind: 'move', chain: true })])!
+    const all = (springs?: Motion): Vector3[] => { applyPose(rig, clip, 20, { springs }); return rig.nodes.map((n) => worldPos(n.object)) }
+    const [keys, seen] = [all(), all(m)]
+    expect(off(m, rig, 'T9', 20).length()).toBeGreaterThan(0.01)
+    for (let k = 0; k < 10; k++) expect(seen[k]!.distanceTo(keys[k]!.clone().add(off(m, rig, `T${k}`, 20)))).toBeLessThan(1e-9)
+  })
+
   it('5: a loop meets in angle and speed, also when the body travels and turns on the way', () => {
     const rig = tank()
     const lap = 1.2
@@ -184,6 +194,24 @@ describe('springs', () => {
       expect(Math.max(...m.pieces.flatMap((p) => [...p.x].map(Math.abs)))).toBeLessThan(1e-3)
       clip = { ...clip, pins: [] }
       expect(Math.max(...swing(rig, clip, [spring('LeftIndex1', { chain: true })])!.pieces.flatMap((p) => [...p.x].map(Math.abs)))).toBeGreaterThan(0.1)
+    })
+
+    it('a finger swings away from where the pinned hand has it, not from where the keys alone would', () => {
+      let clip = pinned(hop(), 'left-hand')
+      // Eased in, so the hand travels and the finger has something to swing after.
+      clip = { ...clip, pins: clip.pins.map((p) => ({ ...p, start: 30, ease: 14, pos: [0.35, 1.25, 0.25] as const })) }
+      const m = swing(rig, clip, [spring('LeftIndex1')])
+      const finger = rig.nodes[rig.byKey.get('LeftIndex1')!]!.object
+      let most = 0
+      for (let f = 16; f < 60; f++) {
+        applyPose(rig, clip, f)
+        const goal = worldRot(finger)
+        applyPose(rig, clip, f, { springs: m })
+        const x = off(m, rig, 'LeftIndex1', f)
+        most = Math.max(most, x.length())
+        expect(worldRot(finger).angleTo(fromTurn(x).multiply(goal)), `frame ${f}`).toBeLessThan(1e-6)
+      }
+      expect(most).toBeGreaterThan(0.1)
     })
 
     it('9: baked keys equal the live spring, are few, and do not swing twice', () => {
