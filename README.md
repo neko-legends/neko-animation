@@ -30,6 +30,9 @@ If a bent arm or leg looks wrong on your character, compare it with a picture th
 - **Comes with a free ninja.** Press **Ninja** and you have a finished character with fingers, a face, a sword and seven animations to play, change or learn from: Idle, Walk, Run, Slash, Backflip, Count to five and Greeting. She is yours to use too, see [Free ninja and sword](#free-ninja-and-sword).
 - **Finds the arms and legs by itself** from the bone names used by Mixamo, Blender/Rigify, Unreal, VRoid, 3ds Max Biped and VRM.
 - **IK you can switch on or off for each hand and foot.** Drag the hand and the arm follows. Drag the knee or elbow to swing it. Any other bone can become an IK limb too, for tails, wings and animal legs.
+- **Joints that bend the right way.** Pull a hand or foot anywhere: knees and elbows never fold backwards, and necks and wrists do not twist round. Select a joint and an arc or cone in the view shows how far it goes; it turns red at the stop. Type 200 for a knee and it stops at 160, and the panel says so. A hand that cannot get somewhere stops as near as a real arm would. Want the impossible? Switch off **Keep joints natural**.
+  - **Check** finds broken joints in imported or generated motion, with the frames (“Left knee bends backwards 23°, frames 30 to 34”), and **Fix joints** repairs them on the frames you choose, as one Undo.
+  - **On machines and everything else you choose the joint:** hinge, ball, slider, fixed or free. Type how far it goes, or take both ends from the pose on screen.
 - **A pin for each hand and foot.** Pin a foot on one frame, move the body, and the foot does not slide. Pins are bars on the timeline: drag the ends to change when they hold. They can hold the angle too, and ease in or out.
 - **Key pose to key pose.** You make the poses that matter and the app fills in the frames between. Each stretch shows its easing on the timeline: start slow and end fast for a strike, start fast and end slow for a landing. The **Tween** slider adds a pose between two others, or winds up and overshoots past them.
 - **Timeline:** drag, box-select, copy, paste and delete keys; six kinds of easing; loop; several animations per model; frame rate and length.
@@ -67,7 +70,9 @@ Install it from [Neko Legends Control Center](https://github.com/neko-legends/ne
 
 ## AI assistants
 
-An AI can use the whole app, not only a part of it: open and export files, pose, IK, pins, hands, faces, keys, tweens and easing, several animations, undo. It can also **look** at its work (`picture` gives one sheet of the frames and sides it asks for) and **measure** it (`check` finds feet that slide or sink, pins out of reach, jumps, and loops that do not meet). `import` and `prop` bring in ready-made motion and put things in hands. `spin`, `speed`, `cut`, `travel`, `face_way`, `borrow`, `join`, `keep_still` and `measure` build action moves; `turn`, `reach`, `move` and `hand` take `over`, `fade` and `hold` to correct recorded motion.
+An AI can use the whole app, not only a part of it: open and export files, pose, IK, pins, hands, faces, keys, tweens and easing, several animations, undo. It can also **look** at its work (`picture` gives one sheet of the frames and sides it asks for) and **measure** it (`check` finds feet that slide or sink, pins out of reach, jumps, loops that do not meet, and joints that bend further than a body can). `import` and `prop` bring in ready-made motion and put things in hands. `spin`, `speed`, `cut`, `travel`, `face_way`, `borrow`, `join`, `keep_still` and `measure` build action moves; `turn`, `reach`, `move` and `hand` take `over`, `fade` and `hold` to correct recorded motion.
+
+The joints of a character keep to what a body can do, for an AI too. When a knee, neck or wrist held a change back, the answer says so under `stopped`: which joint, where it stopped and how much was left. `joint` shows how far every joint goes, turns one by its own numbers (`{"action": "turn", "bone": "left knee", "name": "Bend", "value": 90}`), repairs what `check` found (`fix`), makes a bone of a machine a hinge, ball, slider or fixed, and switches it all off (`{"action": "natural", "on": false}`).
 
 It can also pose from pictures. `reference` puts a picture on a frame and shows it under a grid with pixel numbers, `pose_from` takes the places of the joints, and `compare` shows the picture, the character through the same camera, and both on top of each other. Generate a before and an after picture, let the AI pose the first and last frame, and the move between them is done. `skeleton` saves the coloured skeleton of any frame, to make more pictures from.
 
@@ -119,6 +124,7 @@ Press **Help** in the app for the full list.
 - Animations you import stay under their own licence. Check it before you share an exported file.
 - Hair and cloth physics do not run in the editor.
 - “FBX, animation only” has no props in it, so a sword that changes hands needs GLB or the full FBX.
+- How far joints go is the same for everyone: a flexible, trained person. Recorded stunts and sword work sometimes go further, so look before you press Fix joints. Joint limits only act on changes you make; motion that is already there stays as it is.
 - Raise the frame rate to 60 before adding a fast spin or flip.
 
 ## Free ninja and sword
