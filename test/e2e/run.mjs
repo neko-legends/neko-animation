@@ -634,6 +634,19 @@ async function pumpkin() {
     assert.ok(top > 40, `the leaf is at ${top} pixels`)
     await js(() => window.nekoAnimation.view.look('three-quarter'))
   })
+  await check('a close-up of a big part shows all of it', async () => {
+    const orange = await js(async () => {
+      const { ed, view } = window.nekoAnimation
+      const png = await view.sheet([27], ['front'], 200, ed.rig.nodes.findIndex((n) => n.label === 'Pumpkin'))
+      const picture = await createImageBitmap(new Blob([png], { type: 'image/png' }))
+      const to = Object.assign(document.createElement('canvas'), { width: picture.width, height: picture.height }).getContext('2d')
+      to.drawImage(picture, 0, 0)
+      const count = (x, y, w, h) => { const { data } = to.getImageData(x, y, w, h); let n = 0; for (let k = 0; k < data.length; k += 4) if (data[k] > data[k + 2] + 80) n++; return n }
+      const [w, h] = [picture.width, picture.height]
+      return { all: count(0, 0, w, h) / (w * h), left: count(0, 0, 3, h), right: count(w - 3, 0, 3, h) }
+    })
+    assert.ok(orange.all > 0.1 && !orange.left && !orange.right, JSON.stringify(orange))
+  })
   const before = await head([27, 40, 60])
   await check('more Bounce with the mouse swings the pumpkin further, without a new key', async () => {
     const at = await js(() => {

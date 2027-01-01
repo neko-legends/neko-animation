@@ -1,6 +1,6 @@
 import {
   AmbientLight, Box3, Color, DirectionalLight, GridHelper, HemisphereLight, Mesh, MeshBasicMaterial, Object3D, OrthographicCamera, PCFShadowMap, PerspectiveCamera, Plane,
-  PlaneGeometry, Quaternion, Raycaster, Scene, ShadowMaterial, SkinnedMesh, Vector2, Vector3, WebGLRenderer, type Material,
+  PlaneGeometry, Quaternion, Raycaster, Scene, ShadowMaterial, SkinnedMesh, Vector2, Vector3, WebGLRenderer, type Bone, type Material,
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
@@ -279,6 +279,39 @@ export class Viewport {
     throw new Error('The graphics driver stopped answering, so there is no picture. Try again.')
   }
 
+  /** The middle of one part in its own space, and how much room a picture of it needs on these frames. */
+  private closeUp(i: number, frames: readonly number[]): { middle: Vector3; size: number } {
+    const { ed } = this
+    const { rig } = ed
+    const near = { middle: new Vector3(), size: rig.height * 0.2 }
+    // A head or a hand is always about as big on a body. A turret or a lid can be half of the whole thing.
+    if (!rig.machine && !this.thing) return near
+    ed.pose(frames[0]!)
+    const { object } = rig.nodes[i]!
+    const own = object.matrixWorld.clone().invert()
+    const box = new Box3()
+    for (const m of rig.solids) {
+      let o: Object3D | null = m
+      while (o && !rig.byObject.has(o)) o = o.parent
+      if (o !== object) continue
+      if (!m.geometry.boundingBox) m.geometry.computeBoundingBox()
+      box.union(m.geometry.boundingBox!.clone().applyMatrix4(own.clone().multiply(m.matrixWorld)))
+    }
+    const p = new Vector3()
+    for (const m of rig.meshes) {
+      const [index, weight, bone] = [m.geometry.getAttribute('skinIndex'), m.geometry.getAttribute('skinWeight'), m.skeleton.bones.indexOf(object as Bone)]
+      if (bone < 0 || !index || !weight) continue
+      for (let v = 0; v < index.count; v++) {
+        let most = 0
+        for (let k = 0; k < 4; k++) if (index.getComponent(v, k) === bone) most += weight.getComponent(v, k)
+        if (most > 0.5) box.expandByPoint(m.getVertexPosition(v, p).applyMatrix4(m.matrixWorld).applyMatrix4(own))
+      }
+    }
+    if (box.isEmpty()) return near
+    const grown = Math.max(...frames.map((f) => { ed.pose(f); return object.matrixWorld.getMaxScaleOnAxis() }))
+    return { middle: box.getCenter(new Vector3()), size: Math.max(near.size, box.getSize(p).length() * grown * 0.7) }
+  }
+
   private drawSheet(frames: readonly number[], looks: readonly Look[], size: number, close?: number): HTMLCanvasElement {
     const { ed } = this
     const { rig } = ed
@@ -294,6 +327,7 @@ export class Viewport {
       for (const o of ed.propObjects) one.expandByObject(o)
       box.union(one.translate(middle(k).clone().negate()))
     })
+    const part = close === undefined ? undefined : this.closeUp(close, frames)
     const wide = close !== undefined
     const ht = Math.round(size * (wide ? 1 : 1.25))
     const out = document.createElement('canvas')
@@ -320,8 +354,8 @@ export class Viewport {
         this.keepUp(false)
         const span = box.getSize(new Vector3())
         // The view is taller than wide, so width counts for more.
-        if (close === undefined) this.aimAt(box.getCenter(new Vector3()).add(middle(n)), Math.max(span.y * 1.12, Math.hypot(span.x, span.z) * 1.15, rig.height * 0.9) * 0.86, from)
-        else this.aimAt(worldPos(rig.nodes[close]!.object), rig.height * 0.2, from)
+        if (!part) this.aimAt(box.getCenter(new Vector3()).add(middle(n)), Math.max(span.y * 1.12, Math.hypot(span.x, span.z) * 1.15, rig.height * 0.9) * 0.86, from)
+        else this.aimAt(rig.nodes[close!]!.object.localToWorld(part.middle.clone()), part.size, from)
         this.renderer.render(this.scene, this.camera)
         // Read straight from the renderer: a hidden window never shows its canvas.
         gl.readPixels(0, 0, size, ht, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
