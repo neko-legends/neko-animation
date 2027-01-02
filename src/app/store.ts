@@ -23,28 +23,32 @@ async function run<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRe
   }
 }
 
-/** The model and its animation are saved together, so one can never be paired with the wrong other. */
-let kept: PropFiles | undefined
+/** The model and its animation are saved together, so one can never be paired with the wrong other. Files of props and skin weights can be big and rarely change. */
+let kept: { files?: PropFiles; skin?: ProjectState['skin'] } = {}
 export async function keepModel(model: ModelFile, state: ProjectState, files: PropFiles): Promise<void> {
+  const { skin, ...rest } = state
   await run('readwrite', (s) => {
     s.put(files, 'props')
+    s.put(skin, 'skin')
     s.put(model, 'model')
-    return s.put(state, 'state')
+    return s.put(rest, 'state')
   })
-  kept = files
+  kept = { files, ...(skin ? { skin } : {}) }
 }
 export async function keepState(state: ProjectState, files: PropFiles): Promise<void> {
+  const { skin, ...rest } = state
   await run('readwrite', (s) => {
-    // The files of props can be big and rarely change.
-    if (files !== kept) s.put(files, 'props')
-    return s.put(state, 'state')
+    if (files !== kept.files) s.put(files, 'props')
+    if (skin !== kept.skin) s.put(skin, 'skin')
+    return s.put(rest, 'state')
   })
-  kept = files
+  kept = { files, ...(skin ? { skin } : {}) }
 }
 export async function lastSession(): Promise<{ model: ModelFile; state: unknown; files: PropFiles } | undefined> {
   const model = await run<ModelFile | undefined>('readonly', (s) => s.get('model') as IDBRequest<ModelFile | undefined>)
   const state = await run<unknown>('readonly', (s) => s.get('state') as IDBRequest<unknown>)
   const files = await run<PropFiles | undefined>('readonly', (s) => s.get('props') as IDBRequest<PropFiles | undefined>)
-  return model && state ? { model, state, files: files ?? new Map() } : undefined
+  const skin = await run<unknown>('readonly', (s) => s.get('skin') as IDBRequest<unknown>)
+  return model && state ? { model, state: { ...state, skin }, files: files ?? new Map() } : undefined
 }
 export const forget = (): Promise<unknown> => run('readwrite', (s) => s.clear())

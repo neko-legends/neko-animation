@@ -57,6 +57,10 @@ If a bent arm or leg looks wrong on your character, compare it with a picture th
 - **Imports animations from other files onto your character.** Press Import or drop FBX, GLB or VRM files on the window, many at once if you like. They can be made for a different skeleton: other bone names (Mixamo, 3ds Max Biped, Unreal, Rigify and more), other proportions, arms out or down when built. Standing feet stay standing, and hands that hold one handle stay together. Then edit them like your own.
 - **Props:** put the built-in sword, or your own GLB or FBX model, in a hand or on any bone, and close the fingers around it. It is exported with the character.
 - **Springs.** Select a turret, an antenna, a tail or a body and press **Add spring**: it swings after every move and comes to rest, in every animation, and your keys stay as they are. **Speed** is how many swings it makes each second, **Bounce** how long it swings on, **Amount** how far. A pinned foot holds still while the body above it bounces, and a springy knee, lid or barrel stops where its joint stops. The swing is part of every export, or **Bake to keys** turns it into keys you can edit.
+- **Skin weights from a real body.** Hips that fold, a knee that goes thin, a seat that caves in: often that is not the pose, it is the weights, which say how much each bone moves each bit of skin. **Fix weights** works them out anew from how people really bend. It fits a human body inside your character and gives skin and clothes what lies under them there. Knee guards, soles and buckles stay hard and hold the cloth below them, skirts and long coats hang as before, and fingers, hair and your animations stay as they are.
+  - **Check** says how good the weights are: it puts them on a body whose real shape is known in 13 poses, and measures how many millimetres the skin is off there.
+  - **Test moves** adds an animation that bends every big joint. Switch **Show the old ones** on and off while it plays, or see in colours which bone moves what.
+  - One Undo brings the old weights back. Projects, GLB, VRM and FBX keep the new ones.
 - **Machines without bones.** A GLB or FBX made of separate parts opens as a machine: click any part to turn it, move it, key it or give it a spring, and export into the same file. Press **Examples**, then **Machine**, for a little walker with a turret, its springs and two animations. It is made in code and free to use (MIT).
 - **Things, not only bodies.** A chest, a trap or a toy with a few bones: move, turn and **size** any part of it, and key it. Press **Examples**, then **Pumpkin**, for a jack-o'-lantern that pops out of its box on a brass coil: a finished game item made with a few keys and seven springs. See [Free pumpkin](#free-pumpkin-a-springy-game-item).
 - **Action tools for fights and stunts.** Hold Shift and drag along the ruler to choose frames, then use the Action panel:
@@ -93,6 +97,8 @@ An AI can use the whole app, not only a part of it: open and export files, pose,
 The joints of a character keep to what a body can do, for an AI too. When a knee, neck or wrist held a change back, the answer says so under `stopped`: which joint, where it stopped and how much was left. `joint` shows how far every joint goes, turns one by its own numbers (`{"action": "turn", "bone": "left knee", "name": "Bend", "value": 90}`), repairs what `check` found (`fix`), makes a bone of a machine a hinge, ball, slider or fixed, and switches it all off (`{"action": "natural", "on": false}`).
 
 `spring` adds, changes, lists, removes and bakes springs, and answers with what it measured: how far the part swings, how many seconds until it is calm, and whether it still moves on the last frame. `open` with `character: "machine"` opens the walker.
+
+`weights` checks how well the skin goes with the bones, works it out anew (`fix`, for the whole body or only `legs`, `arms` or `trunk`), and adds an animation that bends every big joint (`test`), to look at with `picture` before and after. `picture` with `weights_of` shows how much one bone moves each part.
 
 It can also pose from pictures. `reference` puts a picture on a frame and shows it under a grid with pixel numbers, `pose_from` takes the places of the joints, and `compare` shows the picture, the character through the same camera, and both on top of each other. Generate a before and an after picture, let the AI pose the first and last frame, and the move between them is done. `skeleton` saves the coloured skeleton of any frame, to make more pictures from.
 
@@ -147,6 +153,8 @@ Press **Help** in the app for the full list.
 - Springs in exported files were checked with Three.js and Blender, not yet in Unity.
 - “FBX, animation only” has no props in it, so a sword that changes hands needs GLB or the full FBX.
 - How far joints go is the same for everyone: a flexible, trained person. Recorded stunts and sword work sometimes go further, so look before you press Fix joints. Joint limits only act on changes you make and on what swings; motion that is already there stays as it is.
+- **Fix weights** is for characters with arms and legs. It uses the bones that are there and adds none, and each mesh can only use the bones its file gives it. A game has four joints for each point of the skin, and no four bend quite like a person: 12 mm off on average is as good as it gets in a deep squat, 2 to 8 mm in the other poses. A leg that turns about its own length can come out half a millimetre worse than before.
+- Dolls with large heads and short, thick arms are not shaped like the body the weights come from. Their legs get better, but look at the shoulders before you keep them, or choose **Legs** alone.
 - Raise the frame rate to 60 before adding a fast spin or flip.
 
 ## Springs in a game
@@ -227,3 +235,5 @@ npm run dist      # release/Neko-Animation_<version>_amd64.AppImage
 ## Licence
 
 MIT, and that covers everything in this repository: the app, the mannequin, the ninja, her animations, the sword, the walker and the pumpkin.
+
+One file is the exception: the human body that **Fix weights** learns from, [`public/body/person.bin`](public/body), is made from the [Momentum Human Rig](https://github.com/facebookresearch/MHR) by Meta Platforms, Inc. and affiliates, under the Apache License 2.0. If you copy it, keep the [licence](public/body/LICENSE-MHR.txt) and the [notice](public/body/NOTICE.txt) with it. How the file was made is in [`scripts/body`](scripts/body).

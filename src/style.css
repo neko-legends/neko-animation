@@ -151,6 +151,13 @@ input[type='number']::-webkit-inner-spin-button { display: none; }
 .float header h2 { margin: 0; }
 .float header button { background: none; padding: 3px 6px; }
 .hand-panel { right: 10px; bottom: 10px; width: 404px; max-width: calc(100% - 20px); }
+.weights .hint { margin-bottom: 8px; }
+.weights .fields { margin-bottom: 6px; }
+.weights-table { margin: 8px 0; display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
+.weights-table [role='row'] { display: grid; grid-template-columns: 1fr repeat(2, 52px); padding: 2px 0; border-bottom: 1px solid var(--line); }
+.weights-table [role='cell'] { text-align: right; }
+.weights-table [role='cell']:last-child { color: var(--text); font-weight: 600; }
+.weights-table [role='row']:first-child, .weights-table [role='cell'] { color: var(--dim); }
 /* Always two lines, so nothing moves away from under the pointer when the words change. */
 .hand-panel .hint, .picture-body .hint { min-height: 2.8em; }
 .picture-panel { left: 10px; top: 46px; width: 318px; max-width: calc(100% - 20px); }

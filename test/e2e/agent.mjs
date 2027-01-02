@@ -256,6 +256,41 @@ await check('opens the free ninja, and her moves pass the check', async () => {
   assert.match((await a.use('open', { path: '/x.glb', character: 'ninja' })).error ?? '', /no file|either/i)
   await a.use('open', { discard: true })
 })
+await check('works out the skin weights of the ninja, shows them, and keeps them in every file', async () => {
+  assert.match((await a.use('weights', { action: 'fix' })).error, /hard: false/)
+  await a.use('open', { character: 'ninja', discard: true })
+  const before = await a.use('weights', { action: 'check' })
+  assert.equal(before.weights, 'as in the file', before.error)
+  const t = await a.use('weights', { action: 'test' })
+  assert.equal(Object.keys(t.poses).length, 13, t.error)
+  const frames = [t.poses['Deep squat']]
+  const old = await a.use('picture', { frames, from: ['back'], size: 300, close: 'hips' })
+  const r = await a.use('weights', { action: 'fix' })
+  assert.ok(r.averageMillimetresOff.legs.now < 0.7 * r.averageMillimetresOff.legs.file, JSON.stringify(r))
+  assert.equal(r.poses['Deep squat'].file, before.poses['Deep squat'])
+  const now = await a.use('picture', { frames, from: ['back'], size: 300, close: 'hips' })
+  assert.notEqual(now.image.data, old.image.data)
+  assert.equal((await a.use('view', { old_weights: true })).old_weights, true)
+  assert.equal((await a.use('picture', { frames, from: ['back'], size: 300, close: 'hips' })).image.data, old.image.data)
+  await a.use('view', { old_weights: false })
+  assert.notEqual((await a.use('picture', { frames, from: ['back'], size: 300, close: 'hips', weights_of: 'leftUpperLeg' })).image.data, now.image.data)
+  for (const [args, say] of [[{ action: 'fix', even: 20 }, /0\.5 to 6/], [{ action: 'fix', meshes: ['Cape'] }, /There is: .*Body/], [{ action: 'fix', part: 'tail' }, /one of/]]) assert.match((await a.use('weights', args)).error ?? 'no error', say)
+  const files = [path.join(tmp, 'bends.glb'), path.join(tmp, 'bends.nekoanim'), path.join(tmp, 'bends.fbx')]
+  await a.use('export', { path: files[0] })
+  await a.use('save', { path: files[1] })
+  await a.use('export', { path: files[2], format: 'fbx' })
+  await a.use('weights', { action: 'file' })
+  assert.deepEqual((await a.use('weights', { action: 'check' })).poses, before.poses)
+  await a.use('undo')
+  assert.equal((await a.use('weights', { action: 'check' })).weights, 'changed here')
+  for (const file of files) {
+    await a.use('open', { path: file, discard: true })
+    const own = await a.use('weights', { action: 'check' })
+    const legs = own.averageMillimetresOff.legs.now ?? own.averageMillimetresOff.legs
+    assert.ok(Math.abs(legs - r.averageMillimetresOff.legs.now) < 0.2, `${file}: ${JSON.stringify(own)}`)
+  }
+  await a.use('open', { discard: true })
+})
 await check('opens the walker, and springs say what they do', async () => {
   const s = await a.use('open', { character: 'machine', discard: true })
   assert.equal(s.parts, 24, s.error)

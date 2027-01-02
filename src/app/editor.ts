@@ -3,7 +3,7 @@ import { bakeForFile, bakeForThree, importClip } from '../core/bake'
 import * as C from '../core/clip'
 import { reduceTrack, sampleTrack } from '../core/curve'
 import type { FbxImage } from '../core/fbx'
-import { attachGlb, injectAnimations, noteAnimations, readGlb } from '../core/glb'
+import { attachGlb, injectAnimations, injectWeights, noteAnimations, readGlb } from '../core/glb'
 import { aimHand, HAND_SHAPES, handPose, readHand, type HandPose, type HandShape, type HandSide } from '../core/hands'
 import { setWorldRot, turnInWorld, worldPos, worldRot } from '../core/ik'
 import { MACHINE, machineState } from '../core/machine'
@@ -16,11 +16,15 @@ import { anchorPin, applyPose, keyLimb, reach, readChannel, restValue } from '..
 import { checkState, packProject, PICTURE, unpackProject, type ModelFile, type ProjectState, type PropFiles } from '../core/project'
 import { BUILT_IN, makeSword, placeProp, seat, showProp, standUp, stayOn, type Movers, type Prop } from '../core/props'
 import { inBetween, posesAround, setEaseAt } from '../core/tween'
+import { isDoll, missingJoints, readBody, type Body } from '../core/reference'
 import { borrowRest, findRest, retarget } from '../core/retarget'
 import { customLimb, type Limb } from '../core/rig'
+import { showWeights, type MeshWeights, type SkinWeights } from '../core/skin'
 import { inRange, presetFor, PRESETS, springNotes, withoutSpring, type Motion, type Spring, type SpringShape } from '../core/springs'
 import { bakeSprings, bodiesOf, measureSwing, swing, type Clamp, type Measured } from '../core/swing'
 import { newId, trackId, type Channel, type Clip, type ClipPicture, type Ease, type Hold, type Pin } from '../core/types'
+import { autoWeights, checkWeights, type WeightOptions, type WeightReading } from '../core/weights'
+import { weightTest, type WeightTest } from '../core/weight-test'
 import { builtInModel, loadModel, loadProp, mannequinModel, type LoadedModel } from './load'
 import { pictureOf } from './picture'
 
@@ -39,7 +43,11 @@ interface Doc {
   readonly springs: readonly Spring[]
   readonly natural: boolean
   readonly joints: Readonly<Record<string, JointLimit>>
+  /** Skin weights that are not those of the file. */
+  readonly skin: SkinWeights
 }
+/** How far the skin is from a real body: as the file has it, and as it is now. */
+export interface WeightReport { readonly file: readonly WeightReading[]; readonly now: readonly WeightReading[] }
 /** What came out of adding animations from other files. */
 export interface Imported {
   readonly names: readonly string[]
@@ -50,6 +58,7 @@ export interface Imported {
 interface Step { readonly doc: Doc; readonly label: string }
 
 const HISTORY = 200
+const AS_MADE: SkinWeights = new Map()
 
 /** Everything the app knows and every change it can make. The panels only call into this. */
 export class Editor {
@@ -65,7 +74,7 @@ export class Editor {
   range: readonly [number, number] | undefined
   /** What a change of pose counts for: only its own frame, frames around it, or the whole stretch. */
   reachOf: { mode: 'frame' | 'around' | 'range' | 'same'; fade: number } = { mode: 'frame', fade: 6 }
-  view = { follow: true, bones: true, trail: false, ghosts: false, mesh: true, skeleton: false, hands: false, picture: false }
+  view = { follow: true, bones: true, trail: false, ghosts: false, mesh: true, skeleton: false, hands: false, picture: false, weights: false, oldWeights: false }
   /** Limbs whose pin is out of reach right now. */
   missed: string[] = []
   /** Joints that held the last change back, and the limb that did not get where it was pulled. */
@@ -96,15 +105,26 @@ export class Editor {
   private propModels = new Map<string, Object3D>([[BUILT_IN, makeSword()]])
   private held = new Map<string, { prop: Prop; object: Object3D }>()
   private listeners = new Set<(e: EditorEvent) => void>()
+  /** The weights the meshes wear right now. */
+  private worn: SkinWeights = AS_MADE
+  private body: Promise<Body> | undefined
+  private readings = new WeakMap<LoadedModel, Map<SkinWeights, readonly WeightReading[]>>()
+  /** Where the reference body comes from. */
+  bodyFile: () => Promise<ArrayBuffer> = async () => {
+    const r = await fetch('body/person.bin')
+    if (!r.ok) throw new Error('The body to compare with could not be loaded. Check the connection and try again.')
+    return r.arrayBuffer()
+  }
 
   constructor() {
     const clip = demoClip(this.model)
-    this.doc = { clips: [clip], active: clip.id, ik: new Set(this.model.rig.limbs.map((l) => l.id)), customTips: [], props: [], springs: [], natural: true, joints: {} }
+    this.doc = { clips: [clip], active: clip.id, ik: new Set(this.model.rig.limbs.map((l) => l.id)), customTips: [], props: [], springs: [], natural: true, joints: {}, skin: AS_MADE }
   }
 
   on(fn: (e: EditorEvent) => void): void { this.listeners.add(fn) }
   emit(e: EditorEvent): void {
     if (e === 'doc' || e === 'model') this.hangProps()
+    if (e === 'doc' || e === 'model' || e === 'view') this.dress()
     for (const fn of this.listeners) fn(e)
   }
 
@@ -981,6 +1001,65 @@ export class Editor {
     }
   }
 
+  // ---------- skin weights ----------
+
+  /** Weights that were changed here. Empty while everything is as the file has it. */
+  get skin(): SkinWeights { return this.doc.skin }
+  /** The arms, legs and skin that are needed to work out weights. */
+  get bodily(): boolean { return this.rig.meshes.length > 0 && !missingJoints(this.rig).length }
+  /** Shoulders and hips of a doll are not shaped like those of a person, so its new weights need a closer look. */
+  get doll(): boolean { return isDoll(this.rig) }
+  /** What was measured before, if nothing has changed since. */
+  get weightReport(): WeightReport | undefined {
+    const known = this.readings.get(this.model)
+    const [file, now] = [known?.get(AS_MADE), known?.get(this.doc.skin.size ? this.doc.skin : AS_MADE)]
+    return file && now ? { file, now } : undefined
+  }
+  /** Puts the weights on the meshes: those of the file while the person compares, otherwise those of the document. */
+  private dress(skin = this.view.oldWeights ? AS_MADE : this.doc.skin): void {
+    if (skin === this.worn) return
+    for (const k of new Set([...this.worn.keys(), ...skin.keys()])) if (this.worn.get(k) !== skin.get(k)) showWeights(this.rig.meshes[k]!, skin.get(k))
+    this.worn = skin
+  }
+  /** Runs something that needs the reference body and leaves the model in its resting pose. */
+  private async withBody<T>(run: (body: Body) => T): Promise<T> {
+    const { model } = this
+    this.body ??= this.bodyFile().then(readBody)
+    let body: Body
+    try { body = await this.body } catch (e) { this.body = undefined; throw e }
+    if (model !== this.model) throw new Error('Another model was opened in the meantime.')
+    try { return run(body) } finally { this.refresh(); this.emit('frame') }
+  }
+  /** Measures how the skin behaves in poses whose real shape is known. */
+  checkWeights(): Promise<WeightReport> {
+    return this.withBody((body) => {
+      const known = this.readings.get(this.model) ?? new Map<SkinWeights, readonly WeightReading[]>()
+      this.readings.set(this.model, known)
+      const open = [AS_MADE, ...(this.doc.skin.size ? [this.doc.skin] : [])].filter((s) => !known.has(s))
+      if (open.length) checkWeights(this.rig, body, open.map((s) => (s === AS_MADE ? undefined : s))).forEach((r, k) => known.set(open[k]!, r))
+      return this.weightReport!
+    })
+  }
+  /** Works out anew which bones move the skin, from how real people bend. Always starts from what the file says, so pressing it twice changes nothing more. */
+  async fixWeights(o: Omit<WeightOptions, 'onto'> = {}): Promise<WeightReport> {
+    await this.withBody((body) => {
+      const made = autoWeights(this.rig, body, { ...o, onto: this.doc.skin })
+      this.commit({ ...this.doc, skin: new Map([...this.doc.skin, ...made]) }, 'Fix weights')
+    })
+    return this.checkWeights()
+  }
+  resetWeights(): void { if (this.doc.skin.size) this.commit({ ...this.doc, skin: AS_MADE }, 'Weights of the file') }
+  /** Adds an animation that bends every big joint, to see how the skin behaves. */
+  async addWeightTest(): Promise<WeightTest> {
+    const made = await this.withBody((body) => weightTest(this.rig, body))
+    const names = new Set(this.clips.map((c) => c.name))
+    let { name } = made.clip
+    for (let n = 2; names.has(name); n++) name = `${made.clip.name} ${n}`
+    const clip = { ...made.clip, name }
+    this.switchTo([...this.clips, clip], clip.id, 'Add weight test')
+    return { ...made, clip }
+  }
+
   // ---------- props ----------
 
   get props(): readonly Prop[] { return this.doc.props }
@@ -1187,7 +1266,10 @@ export class Editor {
       springs: state?.springs?.filter((s) => model.rig.byKey.has(s.node)) ?? model.springs ?? [],
       natural: state?.natural ?? true,
       joints: state?.joints ?? {},
+      skin: new Map([...(state?.skin ?? [])].filter(([k, w]) => fits(model.rig.meshes[k], w))),
     }
+    this.worn = AS_MADE
+    this.view.oldWeights = false
     this.past = []
     this.future = []
     this.pending.clear()
@@ -1199,7 +1281,7 @@ export class Editor {
     this.dirty = false
     this.emit('model')
   }
-  snapshot(): ProjectState { return { clips: this.doc.clips, active: this.doc.active, ik: [...this.doc.ik], customTips: this.doc.customTips, props: this.doc.props, springs: this.doc.springs, natural: this.doc.natural, joints: this.doc.joints } }
+  snapshot(): ProjectState { return { clips: this.doc.clips, active: this.doc.active, ik: [...this.doc.ik], customTips: this.doc.customTips, props: this.doc.props, springs: this.doc.springs, natural: this.doc.natural, joints: this.doc.joints, skin: this.doc.skin } }
   get files(): PropFiles { return this.propFiles }
   saveProject(): Uint8Array { return packProject(this.snapshot(), this.model.file, this.propFiles) }
   markSaved(): void { this.dirty = false; this.emit('saved') }
@@ -1226,6 +1308,8 @@ export class Editor {
     const notes = live ? springNotes(rig, this.springs, bodiesOf(rig)) : new Map<number, object[]>()
     const rests = clips.map((c) => (live ? this.springs.filter((s) => c.springsOff?.includes(s.id)).map((s) => ({ part: rig.nodes[rig.byKey.get(s.node)!]!.label, kind: s.kind })) : []))
     this.showProps(undefined, 0)
+    // Whatever is being compared on the screen, the file gets the real ones.
+    this.dress(this.doc.skin)
     try {
       if (format !== 'glb') {
         let skippedPictures = 0
@@ -1239,7 +1323,8 @@ export class Editor {
         return { data, ext: 'fbx', lossless: false, skippedPictures }
       }
       if (model.nodeOf && model.file.data) {
-        const { file, nodes } = await this.withProps(model.file.data, model.nodeOf)
+        const weights = [...this.doc.skin].flatMap(([k, w]) => { const at = model.partOf?.(rig.meshes[k]!); return at ? [{ ...at, ...w }] : [] })
+        const { file, nodes } = await this.withProps(injectWeights(model.file.data, weights), model.nodeOf)
         const data = injectAnimations(file, clips.map((c, k) => ({ ...bakeForFile(rig, c, limbs, (o) => nodes.get(o) ?? model.nodeOf!(o), movers, extra), ...(rests[k]!.length ? { extras: { nekoSpringsOff: rests[k] } } : {}) })), new Map([...notes].flatMap(([i, x]) => { const node = model.nodeOf!(rig.nodes[i]!.object); return node === undefined ? [] : [[node, x] as const] })))
         return { data, ext: model.file.name.toLowerCase().endsWith('.vrm') ? 'vrm' : 'glb', lossless: true, skippedPictures: 0 }
       }
@@ -1260,10 +1345,16 @@ export class Editor {
         parent?.add(rig.root)
       }
     } finally {
+      this.dress()
       // Baking poses the model many times, and the screen may have been drawn in between.
       this.emit('frame')
     }
   }
+}
+
+/** Weights from a project only go on a mesh they were made for. */
+function fits(mesh: LoadedModel['rig']['meshes'][number] | undefined, w: MeshWeights): boolean {
+  return mesh !== undefined && mesh.geometry.getAttribute('position').count * 4 === w.joints.length && w.joints.every((j) => j < mesh.skeleton.bones.length)
 }
 
 /** The end of a prop that is furthest from where it is held, like the point of a sword. */

@@ -27,6 +27,8 @@ export interface BakedAnimation {
 const MAGIC = 0x46546c67
 const JSON_CHUNK = 0x4e4f534a
 const BIN_CHUNK = 0x004e4942
+/** How numbers are stored. */
+const [BYTE, SHORT, FLOAT] = [5121, 5123, 5126]
 
 export function readGlb(file: ArrayBuffer): { json: GltfJson; bin: Uint8Array } {
   const view = new DataView(file)
@@ -68,8 +70,6 @@ export function writeGlb(json: GltfJson, bin: Uint8Array): ArrayBuffer {
 /** A file with these animations in place of the ones it had, and with notes about springs on its nodes in place of older ones. */
 export function injectAnimations(file: ArrayBuffer, animations: readonly BakedAnimation[], springs: ReadonlyMap<number, object[]> = new Map()): ArrayBuffer {
   const { json, bin } = readGlb(file)
-  const views = [...(json.bufferViews ?? [])]
-  const accessors = [...(json.accessors ?? [])]
   const nodes = (json.nodes ?? []).map((n, i) => {
     const { nekoSprings: old, ...extras } = n.extras ?? {}
     const mine = springs.get(i)
@@ -77,23 +77,8 @@ export function injectAnimations(file: ArrayBuffer, animations: readonly BakedAn
     const { extras: _, ...rest } = n
     return { ...rest, ...(mine || Object.keys(extras).length ? { extras: { ...extras, ...(mine ? { nekoSprings: mine } : {}) } } : {}) }
   })
-  const parts: Uint8Array[] = [bin]
-  let size = bin.length
-  const pad = (): void => {
-    const gap = (4 - (size % 4)) % 4
-    if (gap) parts.push(new Uint8Array(gap))
-    size += gap
-  }
-  const add = (data: Float32Array, type: 'SCALAR' | 'VEC3' | 'VEC4', range: boolean): number => {
-    pad()
-    const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-    views.push({ buffer: 0, byteOffset: size, byteLength: bytes.length })
-    parts.push(bytes)
-    size += bytes.length
-    const count = data.length / (type === 'SCALAR' ? 1 : type === 'VEC3' ? 3 : 4)
-    accessors.push({ bufferView: views.length - 1, componentType: 5126, count, type, ...(range ? { min: [data[0]], max: [data[data.length - 1]] } : {}) })
-    return accessors.length - 1
-  }
+  const end = behind(json, bin)
+  const add = (data: Float32Array, type: 'SCALAR' | 'VEC3' | 'VEC4', range: boolean): number => end.add(data, type, range ? { min: [data[0]], max: [data[data.length - 1]] } : {})
   const out = animations
     .filter((a) => a.channels.length)
     .map((a) => {
@@ -110,17 +95,109 @@ export function injectAnimations(file: ArrayBuffer, animations: readonly BakedAn
       })
       return { name: a.name, samplers, channels, ...(a.extras ? { extras: a.extras } : {}) }
     })
-  pad()
-  const all = new Uint8Array(size)
-  let at = 0
-  for (const p of parts) {
-    all.set(p, at)
-    at += p.length
-  }
-  const buffers = [{ ...(json.buffers?.[0] ?? {}), byteLength: size }, ...(json.buffers ?? []).slice(1)]
-  const next: GltfJson = { ...json, nodes, buffers, bufferViews: views, accessors, animations: out }
+  const { lists, all } = end.done()
+  const next: GltfJson = { ...json, nodes, ...lists, animations: out }
   if (!out.length) delete next.animations
   return writeGlb(next, all)
+}
+
+const WIDE = { SCALAR: 1, VEC3: 3, VEC4: 4 } as const
+/** Puts more data behind what a file already holds. */
+function behind(json: GltfJson, bin: Uint8Array) {
+  const views = [...(json.bufferViews ?? [])]
+  const accessors = [...(json.accessors ?? [])]
+  const parts: Uint8Array[] = [bin]
+  let size = bin.length
+  const pad = (): void => {
+    const gap = (4 - (size % 4)) % 4
+    if (gap) parts.push(new Uint8Array(gap))
+    size += gap
+  }
+  return {
+    add(data: Float32Array | Uint16Array | Uint8Array, type: keyof typeof WIDE, more: object = {}, view: object = {}): number {
+      pad()
+      const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      views.push({ buffer: 0, byteOffset: size, byteLength: bytes.length, ...view })
+      parts.push(bytes)
+      size += bytes.length
+      accessors.push({ bufferView: views.length - 1, componentType: data instanceof Float32Array ? FLOAT : data instanceof Uint16Array ? SHORT : BYTE, count: data.length / WIDE[type], type, ...more })
+      return accessors.length - 1
+    },
+    done(): { lists: Pick<GltfJson, 'buffers' | 'bufferViews' | 'accessors'>; all: Uint8Array } {
+      pad()
+      const all = new Uint8Array(size)
+      let at = 0
+      for (const p of parts) {
+        all.set(p, at)
+        at += p.length
+      }
+      return { lists: { buffers: [{ ...(json.buffers?.[0] ?? {}), byteLength: size }, ...(json.buffers ?? []).slice(1)], bufferViews: views, accessors }, all }
+    },
+  }
+}
+
+/** New weights for one part of a mesh: which joints of its skin move each corner, and how much. Four of each. */
+export interface FileWeights { readonly mesh: number; readonly primitive: number; readonly joints: Uint16Array; readonly amounts: Float32Array }
+interface Accessor { bufferView?: number; byteOffset?: number; componentType: number; count: number; type: string; sparse?: unknown; normalized?: boolean; min?: number[]; max?: number[] }
+
+/** A file with these weights in place of the ones it had. Written over the old ones where they fit, and behind everything else where not. */
+export function injectWeights(file: ArrayBuffer, list: readonly FileWeights[]): ArrayBuffer {
+  if (!list.length) return file
+  const read = readGlb(file)
+  const json = structuredClone(read.json) as GltfJson & { meshes?: { primitives: { attributes: Record<string, number>; extensions?: Record<string, { attributes?: Record<string, number> }> }[] }[] }
+  const bin = read.bin.slice()
+  const accessors = (json.accessors ?? []) as unknown as Accessor[]
+  const views = (json.bufferViews ?? []) as { buffer: number; byteOffset?: number; byteLength: number; byteStride?: number; extensions?: unknown }[]
+  const jobs = list.map((w) => {
+    const part = json.meshes?.[w.mesh]?.primitives[w.primitive]
+    const old = [part?.attributes.JOINTS_0, part?.attributes.WEIGHTS_0]
+    if (!part || old.some((k) => k === undefined || accessors[k]?.count !== w.joints.length / 4)) throw new Error('The weights do not fit the model in this file.')
+    let top = 0
+    for (const j of w.joints) top = Math.max(top, j)
+    return { w, part, old: old as [number, number], top }
+  })
+  const same = (a: ArrayLike<number>, b: ArrayLike<number>): boolean => { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true }
+  const users = (k: number): unknown[] => (json.meshes ?? []).flatMap((m) => m.primitives.filter((p) => Object.values(p.attributes).includes(k)))
+  const reach = (a: Accessor): [number, number] => { const from = a.byteOffset ?? 0; return [from, from + a.count * 4 * (a.componentType === FLOAT ? 4 : a.componentType === SHORT ? 2 : 1)] }
+  /** Where the old numbers are, when the new ones can take exactly their place and nothing else looks there. */
+  const room = (k: number, data: ArrayLike<number>, of: (w: FileWeights) => ArrayLike<number>): number | undefined => {
+    const a = accessors[k]!
+    const v = a.bufferView === undefined ? undefined : views[a.bufferView]
+    if (!v || a.sparse || v.buffer || v.byteStride || v.extensions || a.type !== 'VEC4') return undefined
+    if (users(k).some((p) => !jobs.some((j) => j.part === p && same(of(j.w), data)))) return undefined
+    const [from, to] = reach(a)
+    if (accessors.some((b, n) => { if (n === k || b.bufferView !== a.bufferView) return false; const [f, t] = reach(b); return f < to && t > from })) return undefined
+    return (v.byteOffset ?? 0) + from
+  }
+  const end = behind(json, bin)
+  const made: { old: number; data: ArrayLike<number>; now: number }[] = []
+  const put = (k: number, data: Uint16Array | Float32Array, fits: boolean, of: (w: FileWeights) => ArrayLike<number>, type: number): number => {
+    const known = made.find((m) => m.old === k && same(m.data, data))
+    if (known) return known.now
+    const at = fits ? room(k, data, of) : undefined
+    const numbers = type === BYTE ? Uint8Array.from(data) : data
+    let now = k
+    if (at === undefined) now = end.add(numbers, 'VEC4', {}, { target: 34962 })
+    else {
+      bin.set(new Uint8Array(numbers.buffer, numbers.byteOffset, numbers.byteLength), at)
+      const { min: _, max: __, ...a } = accessors[k]!
+      accessors[k] = a
+    }
+    made.push({ old: k, data, now })
+    return now
+  }
+  for (const { w, part, old, top } of jobs) {
+    const was = accessors[old[0]]!.componentType
+    const type = top > 255 ? SHORT : was === SHORT ? SHORT : BYTE
+    const [j, a] = [put(old[0], w.joints, type === was, (x) => x.joints, type), put(old[1], w.amounts, accessors[old[1]]!.componentType === FLOAT, (x) => x.amounts, FLOAT)]
+    // Four joints are all it has now. More of them, or squeezed copies, would count on top.
+    for (const set of [part.attributes, ...Object.values(part.extensions ?? {}).flatMap((x) => (x.attributes ? [x.attributes] : []))]) for (const k of Object.keys(set)) if (/^(JOINTS|WEIGHTS)_\d+$/.test(k)) delete set[k]
+    Object.assign(part.attributes, { JOINTS_0: j, WEIGHTS_0: a })
+  }
+  // Numbers written in place are in the first piece already.
+  const { lists, all } = end.done()
+  accessors.forEach((a, k) => { lists.accessors![k] = a as unknown as Record<string, unknown> })
+  return writeGlb({ ...json, ...lists }, all)
 }
 
 /** Adds notes to the animations of a finished file, by name. */

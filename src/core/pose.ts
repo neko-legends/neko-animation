@@ -19,6 +19,18 @@ export const restValue = (rig: Rig, i: number, channel: Channel): number[] => {
   return channel === 'q' ? r.q.toArray() : (channel === 'p' ? r.p : r.s).toArray()
 }
 
+/** Turns the helpers a share of the way of the part they follow, as the last thing. */
+function follow(rig: Rig): void {
+  for (const n of rig.nodes) {
+    if (!n.follows) continue
+    const lead = rig.nodes[n.follows.node]!
+    // Both hang from the same part, so how far the other one turned counts for this one as it is.
+    const turned = lead.object.quaternion.clone().multiply(lead.rest.q.clone().invert())
+    n.object.quaternion.identity().slerp(turned, n.follows.share).multiply(n.rest.q)
+    n.object.updateMatrixWorld(true)
+  }
+}
+
 export function resetPose(rig: Rig): void {
   for (const n of rig.nodes) {
     n.object.position.copy(n.rest.p)
@@ -44,6 +56,11 @@ export interface PoseOptions {
  * Returns the limbs whose pin is out of reach.
  */
 export function applyPose(rig: Rig, clip: Clip, frame: number, options: PoseOptions = {}): string[] {
+  const missed = pose(rig, clip, frame, options)
+  follow(rig)
+  return missed
+}
+function pose(rig: Rig, clip: Clip, frame: number, options: PoseOptions): string[] {
   resetPose(rig)
   const loop = clip.loop ? clip.length : undefined
   const set = (id: string, value: readonly number[]): void => {

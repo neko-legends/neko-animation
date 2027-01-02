@@ -23,9 +23,10 @@ export function bake(rig: Rig, clip: Clip, limbs: readonly Limb[] = rig.limbs, m
   const frames = clip.length + 1
   const times = Float32Array.from({ length: frames }, (_, f) => f / clip.fps)
   const pinned = new Set(limbs.filter((l) => clip.pins.some((p) => p.limb === l.id)).flatMap((l) => [l.upper, l.middle, l.end]))
+  const turns = (i: number): boolean => clip.tracks[trackId(rig.nodes[i]!.key, 'q')] !== undefined || pinned.has(i) || swings.has(`${i}q`)
   const nodes = rig.nodes.flatMap((n, i) =>
     (['p', 'q', 's'] as const)
-      .filter((c) => clip.tracks[trackId(n.key, c)] || (c === 'q' && pinned.has(i)) || swings.has(`${i}${c}`))
+      .filter((c) => (n.follows ? c === 'q' && turns(n.follows.node) : clip.tracks[trackId(n.key, c)] || (c === 'q' && turns(i)) || swings.has(`${i}${c}`)))
       .map((channel) => ({ object: n.object, channel, values: new Float32Array(frames * (channel === 'q' ? 4 : 3)) })),
   )
   for (const object of movers?.objects ?? []) for (const channel of ['p', 'q', 's'] as const) nodes.push({ object, channel, values: new Float32Array(frames * (channel === 'q' ? 4 : 3)) })

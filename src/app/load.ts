@@ -19,6 +19,8 @@ export interface LoadedModel {
   readonly clips: readonly AnimationClip[]
   /** Node numbers in the file, for models we can write back into unchanged. */
   readonly nodeOf?: (o: Object3D) => number | undefined
+  /** Which mesh of the file something is, and which part of that. */
+  readonly partOf?: (o: Object3D) => { readonly mesh: number; readonly primitive: number } | undefined
   readonly update?: (dt: number) => void
   /** Centimetres in one unit of this model. */
   readonly unit: number
@@ -105,7 +107,7 @@ export async function loadModel(file: ModelFile, renderer: WebGLRenderer): Promi
         if (image?.bufferView === undefined || !ext) return undefined
         return { data: new Uint8Array((await gltf.parser.getDependency('bufferView', image.bufferView)) as ArrayBuffer), ext }
       },
-      ...(isGlb ? { nodeOf } : {}),
+      ...(isGlb ? { nodeOf, partOf: (o) => { const a = gltf.parser.associations.get(o); return a?.meshes === undefined || a.primitives === undefined ? undefined : { mesh: a.meshes, primitive: a.primitives } } } : {}),
       ...(vrm ? { update: (dt: number) => { for (const m of vrm.materials ?? []) (m as unknown as { update?: (d: number) => void }).update?.(dt) } } : {}),
     }
   } catch (e) {

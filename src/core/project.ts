@@ -1,6 +1,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { checkJoint, type JointLimit } from './limits'
 import { BUILT_IN, type Prop } from './props'
+import type { MeshWeights, SkinWeights } from './skin'
 import { checkSpring, type Spring } from './springs'
 import { EASES, type Clip, type ClipPicture, type Ease, type Hold, type Pin, type Track } from './types'
 
@@ -18,6 +19,8 @@ export interface ProjectState {
   readonly natural: boolean
   /** What the person changed about joints, by the key of the bone. */
   readonly joints: Readonly<Record<string, JointLimit>>
+  /** Skin weights that are not those of the model file, by the number of the mesh. */
+  readonly skin?: SkinWeights
 }
 
 /** Models of props and pictures to pose from, by the name their `source` uses. Names of pictures start with this. */
@@ -35,12 +38,28 @@ const VERSION = 1
 /** One file with everything in it: the animation and the model. */
 export function packProject(state: ProjectState, model: ModelFile, files: PropFiles = new Map()): Uint8Array {
   const used = new Set([...state.props.map((p) => p.source), ...state.clips.flatMap((c) => c.pictures?.map((p) => p.source) ?? [])])
-  const text = JSON.stringify({ format: 'neko-animation', version: VERSION, model: { name: model.name, builtIn: !model.data }, ...state })
+  const { skin = new Map<number, MeshWeights>(), ...rest } = state
+  const text = JSON.stringify({ format: 'neko-animation', version: VERSION, model: { name: model.name, builtIn: !model.data }, ...rest })
   return zipSync({
     'project.json': [strToU8(text), { level: 6 }],
     ...(model.data ? { 'model.bin': [new Uint8Array(model.data), { level: 0 }] } : {}),
+    ...Object.fromEntries([...skin].map(([mesh, w]) => [`weights/${mesh}`, [packWeights(w), { level: 6 }] as [Uint8Array, { level: 6 }]])),
     ...Object.fromEntries([...files].flatMap(([name, data]) => (used.has(name) ? [[`props/${name}`, [new Uint8Array(data), { level: 0 }] as [Uint8Array, { level: 0 }]]] : []))),
   })
+}
+
+/** Joints first, then how much each counts. */
+function packWeights({ joints, amounts }: MeshWeights): Uint8Array {
+  const out = new Uint8Array(joints.byteLength + amounts.byteLength)
+  out.set(new Uint8Array(joints.buffer, joints.byteOffset, joints.byteLength))
+  out.set(new Uint8Array(amounts.buffer, amounts.byteOffset, amounts.byteLength), joints.byteLength)
+  return out
+}
+function unpackWeights(data: Uint8Array): MeshWeights | undefined {
+  const n = data.byteLength / 6
+  if (!Number.isInteger(n / 4)) return undefined
+  const own = data.slice().buffer
+  return { joints: new Uint16Array(own.slice(0, n * 2)), amounts: new Float32Array(own.slice(n * 2)) }
 }
 
 export function unpackProject(file: Uint8Array): { state: ProjectState; model: ModelFile; files: PropFiles } {
@@ -59,7 +78,8 @@ export function unpackProject(file: Uint8Array): { state: ProjectState; model: M
   const data = parts['model.bin']
   if (!data && !model?.builtIn) throw new Error('The model is missing from this project file.')
   const files = new Map(Object.entries(parts).flatMap(([name, d]) => (name.startsWith('props/') ? [[name.slice(6), d.slice().buffer] as const] : [])))
-  const state = checkState(raw)
+  const skin = new Map(Object.entries(parts).flatMap(([name, d]) => { const w = /^weights\/\d+$/.test(name) ? unpackWeights(d) : undefined; return w ? [[Number(name.slice(8)), w] as const] : [] }))
+  const state = checkState({ ...raw, skin })
   return {
     state: { ...state, clips: state.clips.map((c) => (c.pictures ? { ...c, pictures: c.pictures.filter((p) => files.has(p.source)) } : c)), props: state.props.filter((p) => p.source === BUILT_IN || files.has(p.source)) },
     files,
@@ -87,7 +107,12 @@ export function checkState(raw: Record<string, unknown>): ProjectState {
     ...(Array.isArray(raw.springs) ? { springs: (raw.springs as unknown[]).flatMap((x) => checkSpring(x) ?? []) } : {}),
     natural: raw.natural !== false,
     joints: Object.fromEntries(Object.entries((raw.joints ?? {}) as Record<string, unknown>).flatMap(([key, j]) => { const good = checkJoint(j); return good ? [[key, good]] : [] })),
+    ...(raw.skin instanceof Map && raw.skin.size ? { skin: new Map([...(raw.skin as Map<unknown, unknown>)].flatMap(([mesh, w]) => (Number.isInteger(mesh) && goodWeights(w) ? [[mesh as number, w] as const] : []))) } : {}),
   }
+}
+function goodWeights(w: unknown): w is MeshWeights {
+  const { joints, amounts } = (w ?? {}) as Partial<MeshWeights>
+  return joints instanceof Uint16Array && amounts instanceof Float32Array && joints.length === amounts.length && amounts.every((x) => x >= 0 && x <= 1.001)
 }
 
 function checkClip(c: Record<string, unknown>, n: number): Clip {

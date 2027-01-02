@@ -10,6 +10,7 @@ import { h, icon, toast } from './dom'
 import type { Editor } from './editor'
 import { jointSection } from './joints'
 import { springSection } from './springs'
+import { weightSection } from './weights'
 
 type Update = () => void
 
@@ -130,8 +131,9 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
     const action = actionSection(ed)
     const joints = jointSection(ed)
     const spring = springSection(ed)
-    updates.push(joints.update, spring.update, action.update)
-    root.replaceChildren(boneSection(), joints.el, spring.el, poseSection(), action.el, ...handSection(), propSection(), ...faceSection())
+    const weights = weightSection(ed)
+    updates.push(joints.update, spring.update, action.update, weights.update)
+    root.replaceChildren(boneSection(), joints.el, spring.el, poseSection(), action.el, ...handSection(), propSection(), weights.el, ...faceSection())
     run()
   }
 

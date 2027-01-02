@@ -8,8 +8,9 @@ import { bendAngle } from '../core/pose'
 import { PARTS, partBones, SPINS, type BodyPart } from '../core/moves'
 import type { Limb } from '../core/rig'
 import { PRESETS, type Spring, type SpringShape } from '../core/springs'
+import { byPart, WEIGHT_PARTS } from '../core/weights'
 import { EASES, parseTrackId, type Clip, type ClipPicture, type Ease } from '../core/types'
-import type { Editor, ExportFormat } from '../app/editor'
+import type { Editor, ExportFormat, WeightReport } from '../app/editor'
 import type { Look, Viewport } from '../app/viewport'
 import { dotSize, drawGrid, drawSkeleton, newCanvas, png, skeletonPng } from '../app/bones'
 import { imageOf, readSkeleton } from '../app/pictures'
@@ -220,6 +221,19 @@ function reportSpring(ed: Editor, s: Spring): Json {
     ...set, ...(s.kind === 'turn' ? { biggestSwingDegrees: to2(m.biggest) } : { biggestSwingCm: to2(m.biggest * 100) }), atFrame: m.at,
     ...(m.calmAfter === undefined ? { calm: 'never: the loop keeps pushing it' } : { secondsUntilCalm: to2(m.calmAfter) }), stillMovingAtTheEnd: m.swinging,
     ...(m.swinging ? { framesMissing: m.missing, advice: `It has not come to rest on the last frame. Use spring with action change and add_frames: true, or make the animation ${m.missing} frames longer.` } : {}),
+  }
+}
+
+const to1 = (x: number): number => Math.round(x * 10) / 10
+/** How far the skin is from a real body, in millimetres: by part, and for each pose. */
+function reportWeights(ed: Editor, { file, now }: WeightReport): Json {
+  const fixed = ed.skin.size > 0
+  const pair = (a: { mean: number }, b: { mean: number }): Json | number => (fixed ? { file: to1(a.mean), now: to1(b.mean) } : to1(a.mean))
+  const after = byPart(now)
+  return {
+    weights: fixed ? 'changed here' : 'as in the file', averageMillimetresOff: Object.fromEntries(byPart(file).map((f, k) => [f.part, pair(f, after[k]!)])),
+    poses: Object.fromEntries(file.map((f, k) => [f.pose, pair(f, now[k]!)])), worstPlace: (() => { const w = now.reduce((a, b) => (b.worst > a.worst ? b : a)); return { pose: w.pose, millimetres: Math.round(w.worst) } })(),
+    ...(ed.doll ? { note: 'This character is built like a doll, rounder than a person. Its shoulders may look worse than these numbers say: look at the test with picture, or fix part "legs" alone.' } : {}),
   }
 }
 
@@ -800,6 +814,25 @@ export const COMMANDS: Record<string, Command> = {
       return settle(id)
     },
   },
+  weights: {
+    about: 'Which bones move each bit of skin and clothing. If hips, knees, a seat or shoulders fold or twist wrong, this is usually why. check puts the weights on a real human body in 13 poses whose shape is known, and says how many millimetres the skin is off there: lower is better, and 4 to 9 is normal for clothes. fix works the weights out anew from how real people bend. Hard parts stay stiff, skirts and long coats hang as before, fingers, hair and animations stay as they are. It always starts from the file, so try other settings as often as you like. test adds an animation that bends every big joint and says which frame shows which pose: look at those with picture before and after. file goes back to the weights of the file. Exports and projects keep the new weights.', required: ['action'],
+    args: {
+      action: one(['check', 'fix', 'test', 'file'], 'What to do.'), part: one(WEIGHT_PARTS, 'fix: only this part of the body, the rest keeps what it has. Default all.'), meshes: list({ type: 'string' }, 'fix: only these meshes, by name. Default all.'),
+      even: num('fix: centimetres over which weights are evened out, 0.5 to 6. Default 1.5. More is softer.'), hard: yes('fix: armour, buckles and soles stay stiff and hold the cloth under them. Default true.'),
+    },
+    run: async ({ ed }, a) => {
+      if (a.action === 'file') { ed.resetWeights(); return { weights: 'as in the file' } }
+      if (a.action === 'test') {
+        const { clip, poses } = await ed.addWeightTest()
+        return { animation: clip.name, length: clip.length, poses: Object.fromEntries(poses.map((p) => [p.name, p.frame])), next: 'Show these frames with picture, close to a hip, knee or shoulder.' }
+      }
+      if (a.action === 'check') return reportWeights(ed, await ed.checkWeights())
+      if (a.even !== undefined && (a.even < 0.5 || a.even > 6)) throw new Error('even goes from 0.5 to 6 centimetres.')
+      const names = ed.rig.meshes.map((m) => m.name)
+      const meshes = (a.meshes as string[] | undefined)?.map((n) => { const k = names.indexOf(n); if (k < 0) throw new Error(`No mesh called "${n}". There is: ${names.join(', ')}.`); return k })
+      return reportWeights(ed, await ed.fixWeights({ ...(a.part ? { part: a.part } : {}), ...(meshes ? { meshes } : {}), ...(a.even !== undefined ? { even: a.even } : {}), ...(a.hard !== undefined ? { hard: a.hard } : {}) }))
+    },
+  },
   measure: {
     about: 'How fast a bone, or the far end of a prop, moves: the fastest frame, and the stretches where it really swings. That is where a hit, a throw or a pause belongs.', quiet: true,
     args: { bone: str('Which bone. Default right hand.'), prop: str('Or which prop, measured at its far end.') },
@@ -828,21 +861,22 @@ export const COMMANDS: Record<string, Command> = {
   },
   view: {
     about: 'Changes what the person sees in the window: camera, bones, ghosts, trail, the selected bone.', quiet: true,
-    args: { look: one(LOOKS, 'Camera.'), bones: yes('Bones and handles.'), body: yes('The model.'), ghosts: yes('Poses before and after.'), trail: yes('Path of the selected bone.'), skeleton: yes('The coloured OpenPose skeleton, with dots the person can drag.'), hands: yes('The panel for fingers.'), picture_panel: yes('The panel for posing from pictures.'), follow: yes('Camera moves along with a character that travels.'), select: str('Select this bone; an empty text selects nothing.'), auto_key: yes('Key every change the person makes.'), keep_angle: yes('Hands and feet keep their angle while the person drags them.') },
+    args: { look: one(LOOKS, 'Camera.'), bones: yes('Bones and handles.'), body: yes('The model.'), ghosts: yes('Poses before and after.'), trail: yes('Path of the selected bone.'), skeleton: yes('The coloured OpenPose skeleton, with dots the person can drag.'), hands: yes('The panel for fingers.'), picture_panel: yes('The panel for posing from pictures.'), follow: yes('Camera moves along with a character that travels.'), weights: yes('The skin in colours: how much the selected bone moves each part, or every bone in its own colour when none is selected.'), old_weights: yes('Show the weights of the file instead of the new ones, to compare. Nothing is changed.'), select: str('Select this bone; an empty text selects nothing.'), auto_key: yes('Key every change the person makes.'), keep_angle: yes('Hands and feet keep their angle while the person drags them.') },
     run: ({ ed, view }, a) => {
       if (a.look) view.look(a.look as Look)
       const { bones: b, body, ghosts, trail, follow, skeleton, hands } = a
-      ed.setView(Object.fromEntries(Object.entries({ bones: b, mesh: body, ghosts, trail, follow, skeleton, hands, picture: a.picture_panel }).filter(([, v]) => v !== undefined)))
+      ed.setView(Object.fromEntries(Object.entries({ bones: b, mesh: body, ghosts, trail, follow, skeleton, hands, picture: a.picture_panel, weights: a.weights, oldWeights: a.old_weights }).filter(([, v]) => v !== undefined)))
       if (a.select !== undefined) ed.select(a.select ? bone(ed, a.select) : -1)
       if (a.auto_key !== undefined) ed.autoKey = a.auto_key
       if (a.keep_angle !== undefined) ed.keepAngle = a.keep_angle
       ed.emit('view')
-      return { ...ed.view, autoKey: ed.autoKey, keepAngle: ed.keepAngle }
+      const v = ed.view
+      return { bones: v.bones, body: v.mesh, ghosts: v.ghosts, trail: v.trail, skeleton: v.skeleton, hands: v.hands, picture_panel: v.picture, follow: v.follow, weights: v.weights, old_weights: v.oldWeights, auto_key: ed.autoKey, keep_angle: ed.keepAngle }
     },
   },
   picture: {
     about: 'Shows you the animation: one sheet with every frame you ask for, from every side you ask for, all with the same camera. Look before you call something finished.', quiet: true, file: 'out',
-    args: { frames: list({ type: 'integer' }, 'Frames to show. Default six spread over the animation.'), from: list(one(LOOKS.slice(0, 6), ''), 'Sides. Default front and left. left is the character\'s own left.'), close: str('Zoom in on this bone, like head or left hand.'), size: int('Width of each picture in pixels, 128 to 1024. Default 320.'), path: PATH, overwrite: yes('Replace the file if it exists.') },
+    args: { frames: list({ type: 'integer' }, 'Frames to show. Default six spread over the animation.'), from: list(one(LOOKS.slice(0, 6), ''), 'Sides. Default front and left. left is the character\'s own left.'), close: str('Zoom in on this bone, like head or left hand.'), weights_of: str('Show the skin in colours that say how much this bone moves each part: grey not at all, from dark to bright more and more.'), size: int('Width of each picture in pixels, 128 to 1024. Default 320.'), path: PATH, overwrite: yes('Replace the file if it exists.') },
     run: async ({ ed, view }, a) => {
       const n = ed.clip.length
       const frames: number[] = a.frames?.length ? a.frames : [...new Set([0, 1, 2, 3, 4, 5].map((k) => Math.round((k * n) / 5)))]
@@ -850,7 +884,7 @@ export const COMMANDS: Record<string, Command> = {
       if (frames.length * looks.length > 48) throw new Error('That is more than 48 pictures. Ask for fewer frames or sides.')
       const wrong = frames.find((f) => f < 0 || f > n)
       if (wrong !== undefined) throw new Error(`Frame ${wrong} is outside this animation (0 to ${n}).`)
-      const png = await view.sheet(frames, looks, Math.max(128, Math.min(1024, a.size ?? 320)), a.close === undefined ? undefined : bone(ed, a.close))
+      const png = await view.sheet(frames, looks, Math.max(128, Math.min(1024, a.size ?? 320)), a.close === undefined ? undefined : bone(ed, a.close), a.weights_of === undefined ? undefined : bone(ed, a.weights_of))
       return { picture: png, ...(a.path ? { file: { name: 'picture.png', data: png } } : {}), result: { frames, from: looks, layout: frames.length === 1 ? 'Sides from left to right.' : 'One row for each side, frames from left to right.' } }
     },
   },

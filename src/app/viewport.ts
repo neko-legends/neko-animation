@@ -12,6 +12,7 @@ import type { Limb, Rig } from '../core/rig'
 import { colorOf, drawSkeleton, newCanvas } from './bones'
 import { css, fitCanvas, h } from './dom'
 import type { Editor } from './editor'
+import { Paint, RAMP } from './paint'
 
 export type Look = 'front' | 'back' | 'left' | 'right' | 'top' | 'three-quarter' | 'keep'
 
@@ -31,6 +32,8 @@ export class Viewport {
   private readonly orbit: OrbitControls
   private readonly gizmo: TransformControls
   private readonly proxy = new Object3D()
+  /** The skin in the colours of its weights. */
+  private readonly paint = new Paint()
   private readonly sun = new DirectionalLight(0xffffff, 2.2)
   private readonly floor = new Mesh(new PlaneGeometry(1, 1), new ShadowMaterial({ opacity: 0.28 }))
   private grid = new GridHelper(1, 1)
@@ -60,7 +63,7 @@ export class Viewport {
     this.renderer.shadowMap.type = PCFShadowMap
     this.canvas.addEventListener('webglcontextrestored', () => this.redraw())
     box.append(this.canvas, this.overlay)
-    this.scene.add(new HemisphereLight(0xffffff, 0x8f88a8, 1.5), new AmbientLight(0xffffff, 0.35), this.sun, this.sun.target, this.floor, this.proxy)
+    this.scene.add(new HemisphereLight(0xffffff, 0x8f88a8, 1.5), new AmbientLight(0xffffff, 0.35), this.sun, this.sun.target, this.floor, this.proxy, this.paint.root)
     this.sun.castShadow = true
     this.sun.shadow.mapSize.set(2048, 2048)
     this.sun.shadow.radius = 4
@@ -93,7 +96,7 @@ export class Viewport {
     ed.on((e) => {
       if (e === 'model') this.showModel()
       if (e === 'model' || e === 'doc' || e === 'frame') ed.refresh()
-      if (e === 'model' || e === 'doc' || e === 'view' || e === 'select') this.updateTrail()
+      if (e === 'model' || e === 'doc' || e === 'view' || e === 'select') { this.updateTrail(); if (ed.view.weights) this.paint.show(ed.rig, ed.selected) }
       if (!ed.playing || e === 'view') this.updateGhosts()
       this.syncGizmo()
       this.stale = true
@@ -176,9 +179,10 @@ export class Viewport {
     return all.getSize(new Vector3()).length() < 3 * Math.max(ed.rig.height, now.getSize(new Vector3()).length()) ? all : now
   }
   /** Shows or hides the model itself. Hard parts go to another layer, because hiding them would hide what hangs from them. */
-  private showBody(on: boolean): void {
+  private showBody(on: boolean, weights = false): void {
     const { rig } = this.ed
-    for (const m of rig.meshes) m.visible = on
+    for (const m of rig.meshes) m.visible = on && !weights
+    this.paint.root.visible = on && weights
     for (const m of rig.solids) m.layers.set(on ? 0 : 1)
   }
   look(from: Look): void {
@@ -261,8 +265,8 @@ export class Viewport {
   }
 
   /** Frames side by side with one steady camera, one row for each side. The window itself does not change. */
-  async sheet(frames: readonly number[], looks: readonly Look[], size: number, close?: number): Promise<Uint8Array> {
-    const out = await this.steady(() => this.drawSheet(frames, looks, size, close))
+  async sheet(frames: readonly number[], looks: readonly Look[], size: number, close?: number, weightsOf?: number): Promise<Uint8Array> {
+    const out = await this.steady(() => this.drawSheet(frames, looks, size, close, weightsOf))
     const blob = await new Promise<Blob | null>((done) => out.toBlob(done, 'image/png'))
     if (!blob) throw new Error('The picture could not be made.')
     return new Uint8Array(await blob.arrayBuffer())
@@ -312,7 +316,7 @@ export class Viewport {
     return { middle: box.getCenter(new Vector3()), size: Math.max(near.size, box.getSize(p).length() * grown * 0.7) }
   }
 
-  private drawSheet(frames: readonly number[], looks: readonly Look[], size: number, close?: number): HTMLCanvasElement {
+  private drawSheet(frames: readonly number[], looks: readonly Look[], size: number, close?: number, weightsOf?: number): HTMLCanvasElement {
     const { ed } = this
     const { rig } = ed
     const pose = (f: number): void => ed.pose(f)
@@ -344,7 +348,8 @@ export class Viewport {
     const seen = extras.map((o) => o.visible)
     try {
       for (const o of extras) o.visible = false
-      this.showBody(true)
+      if (weightsOf !== undefined) this.paint.show(rig, weightsOf)
+      this.showBody(true, weightsOf !== undefined)
       this.renderer.setPixelRatio(1)
       this.renderer.setSize(size, ht, false)
       this.camera.aspect = size / ht
@@ -368,6 +373,7 @@ export class Viewport {
       }))
     } finally {
       extras.forEach((o, k) => { o.visible = seen[k]! })
+      if (weightsOf !== undefined && ed.view.weights) this.paint.show(rig, ed.selected)
       this.camera.position.copy(saved.at)
       Object.assign(this.camera, { near: saved.near, far: saved.far })
       Object.assign(this.orbit, { minDistance: saved.min, maxDistance: saved.max })
@@ -427,7 +433,7 @@ export class Viewport {
     if (!this.stale) return
     this.stale = false
     this.keepUp(this.ed.view.follow)
-    this.showBody(this.ed.view.mesh)
+    this.showBody(this.ed.view.mesh, this.ed.view.weights)
     this.renderer.render(this.scene, this.camera)
     this.drawOverlay()
   }
@@ -734,10 +740,27 @@ export class Viewport {
 
   // ---------- overlay ----------
 
+  /** What the colours of the weights mean. */
+  private drawRamp(ctx: CanvasRenderingContext2D): void {
+    const [x, y, w] = [12, this.box.clientHeight - 30, 150]
+    const fill = ctx.createLinearGradient(x, 0, x + w, 0)
+    RAMP.forEach((c, k) => fill.addColorStop(k / (RAMP.length - 1), c))
+    ctx.fillStyle = fill
+    ctx.fillRect(x, y, w, 8)
+    ctx.font = '12px system-ui, sans-serif'
+    ctx.fillStyle = css('--text') || '#fff'
+    ctx.fillText('0 %', x, y + 21)
+    ctx.textAlign = 'right'
+    ctx.fillText('100 %', x + w, y + 21)
+    ctx.textAlign = 'left'
+    ctx.fillText(`Moved by ${this.ed.rig.nodes[this.ed.selected]!.label}`, x, y - 6)
+  }
+
   private drawOverlay(): void {
     const { ed } = this
     const ctx = fitCanvas(this.overlay, this.box.clientWidth, this.box.clientHeight)
     const colors = { left: css('--left'), right: css('--right'), center: css('--bone'), accent: css('--accent'), bad: css('--bad'), dark: css('--bg') }
+    if (ed.view.weights && ed.view.mesh && ed.selected >= 0) this.drawRamp(ctx)
     if (this.trail.length > 1) {
       ctx.strokeStyle = colors.accent
       ctx.lineWidth = 1.5

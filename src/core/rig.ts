@@ -13,6 +13,8 @@ export interface RigNode {
   readonly rest: { readonly p: Vector3; readonly q: Quaternion; readonly s: Vector3 }
   readonly restWorldQ: Quaternion
   readonly restWorldP: Vector3
+  /** A helper that goes a share of the way another part turns, like half of a knee. It gets no keys of its own. */
+  readonly follows?: { readonly node: number; readonly share: number }
 }
 
 export interface Limb {
@@ -138,6 +140,7 @@ export function buildRig(root: Object3D, clips: readonly AnimationClip[] = [], k
     })
   }
 
+  findFollowers(nodes)
   const human = mapHuman(nodes, byObject, (n) => animated.has(n.object.name) || animated.has(n.object.uuid), known, machine)
   const at = (slot: HumanSlot): Vector3 | undefined => {
     const i = human.get(slot)
@@ -183,6 +186,17 @@ export function buildRig(root: Object3D, clips: readonly AnimationClip[] = [], k
   }
 }
 
+/** Some files say which bones are helpers: `follows` is the part whose turn they share, and `share` how much of it. */
+function findFollowers(nodes: RigNode[]): void {
+  const bare = (s: string): string => s.slice(s.lastIndexOf(':') + 1)
+  nodes.forEach((n, i) => {
+    const { follows, share } = n.object.userData as { follows?: unknown; share?: unknown }
+    if (typeof follows !== 'string' || typeof share !== 'number' || !(share > 0) || share > 1) return
+    const node = nodes.findIndex((m, k) => k !== i && m.parent === n.parent && (m.label === follows || bare(m.label) === bare(follows)))
+    if (node >= 0) nodes[i] = { ...n, follows: { node, share } }
+  })
+}
+
 function makeLimb(nodes: readonly RigNode[], id: string, label: string, kind: Limb['kind'], side: Side, upper: number, middle: number, end: number, forward: Vector3): Limb {
   const hint = forward.clone().multiplyScalar(kind === 'arm' ? -1 : 1)
   if (kind === 'custom') {
@@ -225,7 +239,7 @@ function mapHuman(nodes: readonly RigNode[], byObject: ReadonlyMap<Object3D, num
   // A Blender Rigify rig saved with all its controls: the motion is on the ORG- (or DEF-) bones, and
   // the ones with the plain names are only handles.
   const inner = ['ORG-', 'DEF-'].find((x) => nodes.some((n) => n.label.startsWith(x) && moves(n) && readName(n.label.slice(4)).part === 'hips'))
-  const names: NameInfo[] = nodes.map((n) => (!inner ? readName(n.label) : n.label.startsWith(inner) ? readName(n.label.slice(4)) : { side: 'center' }))
+  const names: NameInfo[] = nodes.map((n) => (n.follows ? { side: 'center' } : !inner ? readName(n.label) : n.label.startsWith(inner) ? readName(n.label.slice(4)) : { side: 'center' }))
   const find = (side: Side, part: Part, under?: number): number | undefined => {
     let best: number | undefined
     names.forEach((n, i) => {
