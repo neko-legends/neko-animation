@@ -4,16 +4,23 @@ Animate any rigged 3D model in your browser or as a desktop app: a timeline, IK 
 
 ![The free ninja in Neko Animator, both feet pinned in the middle of a sword slash](assets/screenshot.png)
 
-## New: joints that stay thick
+## New: bodies that bend right
 
 ![The free ninja's turning hand, elbow and knee: from the file, and with helper bones](assets/helper-bones.jpg)
 
-Bend a knee in a game and it folds like a hose. Turn a hand and the forearm gets thin, like a wrung towel. **Add helper bones** puts small extra bones beside those joints that turn only a part of the way, and the joint keeps its thickness.
+Squat in a game and the hips cave in. Turn a hand and the forearm gets thin, like a wrung towel. One click puts that right, and there are two buttons to choose from:
 
-- **In the app:** open your character and press **Add helper bones**. A few seconds later it is done. Your animations stay as they are, and every export has the new bones in it.
-- **With an AI:** [connect it](#ai-assistants) and say “Open my character, add helper bones and show me her knees before and after.”
+| **Fix weights** | **Add helper bones** |
+| --- | --- |
+| Works out anew which bones move each bit of skin, from how a real body bends | Adds small bones beside the joints that turn only a part of the way, and works out the weights as well |
+| Your bones stay as they are | Up to 14 more bones, and every export has them |
+| Hips, legs and back bend better | Wrists and forearms keep their thickness too |
+| The free ninja was 11.0 mm off a real body, and is 8.2 mm off now | She is 6.2 mm off now, and her forearms, with the hands turned over, went from 29 mm to 8 mm |
 
-How good it is gets measured against a real human body: the free ninja was 11.0 mm off, and is 6.2 mm off now. Her forearms, with the hands turned over, went from 29 mm to 8 mm.
+You need only one of them.
+
+- **In the app:** open your character and press the button. A few seconds later it is done. Your animations stay as they are.
+- **With an AI:** [connect it](#ai-assistants) and say what looks wrong: “Open my character. Her hips look wrong in a squat and her forearms get thin when the hands turn. Can you fix that?”
 
 ## Springs and natural joints
 
