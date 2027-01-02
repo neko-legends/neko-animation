@@ -128,12 +128,24 @@ It can also pose from pictures. `reference` puts a picture on a frame and shows 
 
 If Neko Animator is open, the AI works in that window. You watch, keep working, and every change it makes is one Undo. If it is closed, the AI gets a hidden window of its own.
 
-```sh
-# MCP, for Claude Code and others. Use the AppImage, or bin/neko-animation.mjs from a clone.
-claude mcp add neko-animation -- /path/to/Neko-Animation.AppImage --mcp
+Works with **any AI assistant or script** — over the open **MCP** standard (`Codex`, `Gemini`, `Cursor`, `Windsurf`, `Claude`, `VS Code`, local LLM hosts) or direct **`--call`** JSON commands:
 
-# Or one command at a time
+```json
+// Standard MCP config (any MCP client — AppImage or bin/neko-animation.mjs from a clone)
+{
+  "mcpServers": {
+    "neko-animation": {
+      "command": "/path/to/Neko-Animation.AppImage",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+```sh
+# Or call any tool directly from any LLM, script, or terminal (no MCP required)
 bin/neko-animation.mjs --call status
+bin/neko-animation.mjs --call helper_bones '{"action": "add"}'
 bin/neko-animation.mjs --call turn '{"frame": 10, "bones": {"head": {"yaw": 30}}}'
 ```
 
