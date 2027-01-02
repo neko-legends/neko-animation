@@ -1,6 +1,7 @@
 import { Quaternion, Vector3 } from 'three'
 import * as C from '../core/clip'
 import { fan, fingerOf, HAND_SHAPES, type FingerPose, type HandShape, type HandSide } from '../core/hands'
+import { HELPER_PARTS, helperSays } from '../core/helpers'
 import { FINGERS } from '../core/names'
 import { POINTS, projector, skeletonOf, toJson, type Fit, type Point, type PointName, type Skeleton, type Solved } from '../core/openpose'
 import { worldPos, worldRot } from '../core/ik'
@@ -82,7 +83,7 @@ function stretch(ed: Editor, a: { from?: number; to?: number }): [number, number
 }
 function some(ed: Editor, a: { part?: string; bones?: string[] }): number[] {
   if (!a.part === !a.bones) throw new Error('Give either "part" or "bones".')
-  const found = a.bones ? a.bones.map((b) => bone(ed, b)) : partBones(ed.rig, a.part as BodyPart)
+  const found = a.bones ? a.bones.map((b) => free(ed, b)) : partBones(ed.rig, a.part as BodyPart)
   if (!found.length) throw new Error(`This model has no ${a.part}. Name the bones instead.`)
   return found
 }
@@ -110,10 +111,17 @@ function bone(ed: Editor, name: string): number {
   const near = rig.nodes.filter((n) => plain(n.label).includes(want)).slice(0, 8).map((n) => n.label)
   throw new Error(`No bone called "${name}". ${near.length ? `Did you mean: ${near.join(', ')}?` : 'Use bones to list them.'}`)
 }
+/** A bone that can be posed. */
+function free(ed: Editor, name: string): number {
+  const i = bone(ed, name)
+  if (!ed.byItself(i)) return i
+  const { label, follows } = ed.rig.nodes[i]!
+  throw new Error(`${label} is a helper bone and moves by itself. ${helperSays(ed.rig, i)} Use ${ed.rig.nodes[follows!.node]!.label} instead.`)
+}
 /** A bone, or a joint by the name people use: left knee, right wrist. */
 function joint(ed: Editor, name: string): number {
   const named = ed.limits.nodes.find((i) => plain(ed.limits.nameOf(i)) === plain(name))
-  return named ?? bone(ed, name)
+  return named ?? free(ed, name)
 }
 /** The directions a hinge turns about when it is named like the angles of turn. */
 const HINGES: Readonly<Record<string, Direction>> = { pitch: [1, 0, 0], yaw: [0, 1, 0], roll: [0, 0, -1] }
@@ -237,10 +245,12 @@ function reportWeights(ed: Editor, { file, now }: WeightReport): Json {
   }
 }
 
+const helperBones = (ed: Editor): Json[] => ed.rig.nodes.flatMap((n, i) => (n.follows ? [{ bone: n.label, does: helperSays(ed.rig, i) }] : []))
+
 function status({ ed }: App): Json {
   const c = ed.clip
   return {
-    model: ed.model.file.name, height: Math.round(ed.rig.height * metres(ed) * 1000) / 1000, ...(ed.rig.machine ? { parts: ed.rig.nodes.length } : { bones: ed.rig.nodes.length }), faceShapes: ed.rig.morphs.length,
+    model: ed.model.file.name, height: Math.round(ed.rig.height * metres(ed) * 1000) / 1000, ...(ed.rig.machine ? { parts: ed.rig.nodes.length } : { bones: ed.rig.nodes.length }), ...(helperBones(ed).length ? { helperBones: helperBones(ed).length } : {}), faceShapes: ed.rig.morphs.length,
     animation: { name: c.name, fps: c.fps, length: c.length, seconds: c.length / c.fps, loop: c.loop, keys: count(ed), keyFrames: C.keyFrames(c).length > 40 ? `${C.keyFrames(c).length} frames` : C.keyFrames(c) },
     animations: ed.clips.map((x) => x.name), props: ed.props.map((p) => p.name), ...(ed.springs.length ? { springs: ed.springs.map((s) => `${springLabel(ed, s)}${ed.springRests(s.id) ? ' (off here)' : ''}`) } : {}), ...(c.pictures?.length ? { pictures: c.pictures.map((p) => p.f) } : {}), frame: ed.wholeFrame, unsaved: ed.dirty, posedButNotKeyed: ed.unkeyed,
     limbs: ed.limbs.map((l) => ({ id: l.id, ik: ed.ikOn(l.id), at: fromScene(ed, worldPos(ed.rig.nodes[l.end]!.object)), pins: c.pins.filter((p) => p.limb === l.id).map((p) => ({ from: p.start, to: p.end ?? 'end', holdsAngle: p.lockRot, ease: p.ease })) })),
@@ -260,7 +270,7 @@ export const COMMANDS: Record<string, Command> = {
       if (a.face) return ed.rig.morphs.map((m) => m.name).filter(hit)
       const slots = new Map([...ed.rig.human].map(([slot, i]) => [i, slot.replace('center:', '').replace(':', ' ')]))
       const every = a.all || a.find || slots.size < 10
-      return ed.rig.nodes.flatMap((n, i) => (((every || slots.has(i)) && (hit(n.label) || hit(slots.get(i) ?? ''))) ? [{ bone: n.label, ...(slots.has(i) ? { body: slots.get(i) } : {}), parent: ed.rig.nodes[n.parent]?.label ?? null, at: fromScene(ed, worldPos(n.object)) }] : []))
+      return ed.rig.nodes.flatMap((n, i) => (((every || slots.has(i)) && (hit(n.label) || hit(slots.get(i) ?? ''))) ? [{ bone: n.label, ...(slots.has(i) ? { body: slots.get(i) } : {}), ...(n.follows ? { helper: helperSays(ed.rig, i) } : {}), parent: ed.rig.nodes[n.parent]?.label ?? null, at: fromScene(ed, worldPos(n.object)) }] : []))
     },
   },
   open: {
@@ -369,7 +379,7 @@ export const COMMANDS: Record<string, Command> = {
     run: ({ ed }, a) => {
       go(ed, a.frame)
       for (const [name, t] of Object.entries(a.bones as Record<string, object>)) {
-        const i = bone(ed, name)
+        const i = free(ed, name)
         const n = ed.rig.nodes[i]!
         // As if everything above this bone were at rest, so each angle means the same in any pose.
         const above = n.restWorldQ.clone().multiply(n.rest.q.clone().invert())
@@ -411,7 +421,7 @@ export const COMMANDS: Record<string, Command> = {
     args: { frame: FRAME, bone: str('hips by default.'), to: spot('A place.'), by: spot('A distance.'), from: one(['now', 'rest'], 'Where "by" starts. Default now.'), ...OVER },
     run: ({ ed }, a) => {
       go(ed, a.frame)
-      const i = bone(ed, a.bone ?? 'hips')
+      const i = free(ed, a.bone ?? 'hips')
       if (ed.tipLimb(i)) throw new Error('Use reach for hands and feet.')
       if (!ed.movable(i)) throw new Error('On a body only the hips or a bone at the top of the skeleton can be moved. Use turn for this one.')
       const o = ed.rig.nodes[i]!.object
@@ -469,7 +479,7 @@ export const COMMANDS: Record<string, Command> = {
     required: ['bone', 'to'],
     run: ({ ed }, a) => {
       go(ed, a.frame)
-      const i = bone(ed, a.bone)
+      const i = free(ed, a.bone)
       widely(ed, a, () => ed.setSize(i, a.to))
       return { frame: ed.wholeFrame, size: Math.round(ed.sizeOf(i) * 1e4) / 1e4 }
     },
@@ -790,7 +800,7 @@ export const COMMANDS: Record<string, Command> = {
       const kind = a.swings === undefined ? undefined : a.swings === 'angle' ? 'turn' : 'move'
       const numbers: Partial<SpringShape> = Object.fromEntries((['speed', 'bounce', 'amount', 'chain'] as const).filter((k) => a[k] !== undefined).map((k) => [k, a[k]]))
       if (a.bone === undefined && a.action !== 'bake') throw new Error('Give the "bone" that swings.')
-      const i = a.bone === undefined ? -1 : bone(ed, a.bone)
+      const i = a.bone === undefined ? -1 : free(ed, a.bone)
       const settle = (id: string): Json => {
         const added = a.add_frames ? ed.addCalmFrames(id) : 0
         return { ...reportSpring(ed, ed.springs.find((s) => s.id === id)!), ...(added ? { addedFrames: added, length: ed.clip.length } : {}) }
@@ -815,7 +825,7 @@ export const COMMANDS: Record<string, Command> = {
     },
   },
   weights: {
-    about: 'Which bones move each bit of skin and clothing. If hips, knees, a seat or shoulders fold or twist wrong, this is usually why. check puts the weights on a real human body in 13 poses whose shape is known, and says how many millimetres the skin is off there: lower is better, and 4 to 9 is normal for clothes. fix works the weights out anew from how real people bend. Hard parts stay stiff, skirts and long coats hang as before, fingers, hair and animations stay as they are. It always starts from the file, so try other settings as often as you like. test adds an animation that bends every big joint and says which frame shows which pose: look at those with picture before and after. file goes back to the weights of the file. Exports and projects keep the new weights.', required: ['action'],
+    about: 'Which bones move each bit of skin and clothing. If hips, knees, a seat or shoulders fold or twist wrong, this is usually why. check puts the weights on a real human body in 15 poses whose shape is known, and says how many millimetres the skin is off there: lower is better, and 4 to 9 is normal for clothes. fix works the weights out anew from how real people bend. Hard parts stay stiff, skirts and long coats hang as before, fingers, hair and animations stay as they are. It always starts from the file, so try other settings as often as you like. test adds an animation that bends every big joint and says which frame shows which pose: look at those with picture before and after. file goes back to the weights of the file and takes off helper bones that were added. Exports and projects keep the new weights. If joints still get thin where they bend or twist, use helper_bones.', required: ['action'],
     args: {
       action: one(['check', 'fix', 'test', 'file'], 'What to do.'), part: one(WEIGHT_PARTS, 'fix: only this part of the body, the rest keeps what it has. Default all.'), meshes: list({ type: 'string' }, 'fix: only these meshes, by name. Default all.'),
       even: num('fix: centimetres over which weights are evened out, 0.5 to 6. Default 1.5. More is softer.'), hard: yes('fix: armour, buckles and soles stay stiff and hold the cloth under them. Default true.'),
@@ -831,6 +841,22 @@ export const COMMANDS: Record<string, Command> = {
       const names = ed.rig.meshes.map((m) => m.name)
       const meshes = (a.meshes as string[] | undefined)?.map((n) => { const k = names.indexOf(n); if (k < 0) throw new Error(`No mesh called "${n}". There is: ${names.join(', ')}.`); return k })
       return reportWeights(ed, await ed.fixWeights({ ...(a.part ? { part: a.part } : {}), ...(meshes ? { meshes } : {}), ...(a.even !== undefined ? { even: a.even } : {}), ...(a.hard !== undefined ? { hard: a.hard } : {}) }))
+    },
+  },
+  helper_bones: {
+    about: 'Keeps knees, hips, shoulders, elbows and wrists thick. With ordinary bones a knee or a hip folds like a hose when it bends, and a forearm or a shoulder gets thin like a wrung towel when it twists. add puts helper bones next to those joints, up to 14, that turn only a part of the way, and works out the skin weights anew so that they share the skin. They move by themselves in every animation, old and new: never key them. weights fix is not needed before or after, and doing it twice changes nothing more. Exports have the new bones with their motion in every animation, so they work in any engine. list says which there are, what each does and how many are missing. To take them off: weights with action "file", or undo. Look at it with picture before and after, for example with weights and action "test"; view with old_weights shows the old skin.', required: ['action'],
+    args: {
+      action: one(['add', 'list'], 'What to do.'), part: one(HELPER_PARTS, 'add: only these limbs. Default all.'),
+      even: num('add: centimetres over which weights are evened out, 0.5 to 6. Default 1.5. More is softer.'), hard: yes('add: armour, buckles and soles stay stiff and hold the cloth under them. Default true.'),
+    },
+    run: async ({ ed }, a) => {
+      const own = ed.ownTwists.length ? { ownTwistBones: ed.ownTwists, note: 'These came with the character and stay as they are. Nothing says how they turn, so those parts get no helper bones for twisting.' } : {}
+      if (a.action === 'list') return { helperBones: helperBones(ed), canAdd: ed.missingHelpers.length, ...own }
+      if (a.even !== undefined && (a.even < 0.5 || a.even > 6)) throw new Error('even goes from 0.5 to 6 centimetres.')
+      const had = new Set(ed.helpers.map((h) => h.name))
+      const r = await ed.addHelpers({ ...(a.part ? { part: a.part } : {}), ...(a.even !== undefined ? { even: a.even } : {}), ...(a.hard !== undefined ? { hard: a.hard } : {}) })
+      const added = helperBones(ed).filter((b) => ed.helpers.some((h) => h.name === b.bone) && !had.has(b.bone as string))
+      return { added, ...own, ...reportWeights(ed, r) }
     },
   },
   measure: {
@@ -853,7 +879,7 @@ export const COMMANDS: Record<string, Command> = {
   ik_limb: {
     about: 'Makes any bone the tip of its own limb, for tails, wings and animal legs. Then reach and pin work on it.', args: { bone: str('The tip.'), on: yes('false removes it again.') }, required: ['bone'],
     run: ({ ed }, a) => {
-      const i = bone(ed, a.bone)
+      const i = free(ed, a.bone)
       const id = `custom:${ed.rig.nodes[i]!.key}`
       if (ed.limbs.some((l) => l.id === id) !== (a.on !== false) && !ed.toggleCustomLimb(i)) throw new Error('That bone needs two bones above it.')
       return { limbs: ed.limbs.map((l) => l.id) }

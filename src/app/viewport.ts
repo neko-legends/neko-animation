@@ -6,6 +6,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import { clone as cloneRig } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { keyFrames } from '../core/clip'
+import { helperSpot } from '../core/helpers'
 import { setWorldRot, worldPos, worldRot } from '../core/ik'
 import { bodyMarks, POINTS, skeletonOf, viewAxes, type Fit, type PointName, type Size, type Skeleton } from '../core/openpose'
 import type { Limb, Rig } from '../core/rig'
@@ -24,6 +25,9 @@ type Grab =
   | { kind: 'swivel'; limb: Limb }
   /** A coloured dot that is not a hand, foot, knee or elbow. */
   | { kind: 'point'; name: PointName; plane: Plane; offset: Vector3 }
+
+/** A joint on the screen. `helps` is where the joint is that a helper bone belongs to. */
+interface Joint { readonly i: number; readonly x: number; readonly y: number; readonly small: boolean; readonly tip?: Limb; readonly helps?: { readonly x: number; readonly y: number } }
 
 export class Viewport {
   readonly renderer: WebGLRenderer
@@ -51,6 +55,7 @@ export class Viewport {
   private stood = new Vector3()
   private stoodWhen = ''
   private ghostProps: Editor['props'] | undefined
+  private ghostRig: Editor['rig'] | undefined
   private gizmoBusy = false
   private bodyOf: Rig | undefined
   private leadOf: Rig | undefined
@@ -444,7 +449,7 @@ export class Viewport {
   private syncGizmo(): void {
     const { ed } = this
     if (this.gizmoBusy) return
-    if (ed.selected < 0 || ed.playing || !ed.view.bones) {
+    if (ed.selected < 0 || ed.playing || !ed.view.bones || ed.byItself(ed.selected)) {
       this.gizmo.detach()
       return
     }
@@ -482,11 +487,16 @@ export class Viewport {
     const q = p.clone().project(this.camera)
     return { x: ((q.x + 1) / 2) * this.box.clientWidth, y: ((1 - q.y) / 2) * this.box.clientHeight, front: q.z < 1 }
   }
-  private joints(): { i: number; x: number; y: number; tip?: Limb; small: boolean }[] {
+  private joints(): Joint[] {
     const { ed } = this
     const at = ed.rig.nodes.map((n) => this.toScreen(worldPos(n.object)))
-    return at.flatMap((p, i) => {
+    return at.flatMap((p, i): Joint[] => {
       if (!p.front) return []
+      if (ed.byItself(i)) {
+        const { x, y } = this.toScreen(helperSpot(ed.rig, i))
+        const up = at[ed.rig.nodes[i]!.parent]
+        return [{ i, x, y, small: Math.hypot(x - p.x, y - p.y) < 7 && (!up || Math.hypot(x - up.x, y - up.y) < 7), helps: p }]
+      }
       const tip = ed.tipLimb(i)
       const parent = at[ed.rig.nodes[i]!.parent]
       // Fingers crowd together when seen from afar; they appear as you zoom in.
@@ -529,7 +539,7 @@ export class Viewport {
       const d = Math.hypot(j.x - x, j.y - y)
       const reachPx = j.tip ? HANDLE : JOINT
       // Hands and feet win over other joints, and body joints over hair and cloth.
-      const cost = d - (j.tip ? 6 : 0) + (this.minor(j.i) ? 4 : 0)
+      const cost = d - (j.tip ? 6 : 0) + (j.helps ? 6 : this.minor(j.i) ? 4 : 0)
       if (d <= reachPx && cost < near) {
         near = cost
         best = j.i
@@ -669,9 +679,11 @@ export class Viewport {
     const [index, weight] = [mesh.geometry.getAttribute('skinIndex'), mesh.geometry.getAttribute('skinWeight')]
     if (!index || !weight) return -1
     const total = new Map<number, number>()
-    for (const v of [hit.face.a, hit.face.b, hit.face.c]) for (let k = 0; k < 4; k++) total.set(index.getComponent(v, k), (total.get(index.getComponent(v, k)) ?? 0) + weight.getComponent(v, k))
-    const bone = mesh.skeleton.bones[[...total].sort((a, b) => b[1] - a[1])[0]![0]]
-    return bone ? (rig.byObject.get(bone) ?? -1) : -1
+    for (const v of [hit.face.a, hit.face.b, hit.face.c]) for (let k = 0; k < 4; k++) {
+      const i = this.ed.posable(rig.byObject.get(mesh.skeleton.bones[index.getComponent(v, k)]!) ?? -1)
+      total.set(i, (total.get(i) ?? 0) + weight.getComponent(v, k))
+    }
+    return [...total].sort((a, b) => b[1] - a[1])[0]![0]
   }
 
   // ---------- ghosts and trail ----------
@@ -682,8 +694,9 @@ export class Viewport {
   }
   private updateGhosts(): void {
     const { ed } = this
-    if (this.ghostProps !== ed.props) {
+    if (this.ghostProps !== ed.props || this.ghostRig !== ed.rig) {
       this.ghostProps = ed.props
+      this.ghostRig = ed.rig
       this.clearGhosts()
     }
     if (!ed.view.ghosts || ed.playing) {
@@ -800,7 +813,7 @@ export class Viewport {
     const quiet = ed.playing ? 0.35 : 0.75
     for (const j of joints) {
       const parent = byIndex.get(ed.rig.nodes[j.i]!.parent)
-      if (!parent) continue
+      if (!parent || j.helps) continue
       ctx.globalAlpha = quiet * (this.minor(j.i) ? 0.25 : 0.6)
       ctx.strokeStyle = ed.selected === parent.i ? colors.accent : colors.center
       ctx.lineWidth = ed.selected === parent.i ? 3 : 1.5
@@ -809,8 +822,27 @@ export class Viewport {
       ctx.lineTo(j.x, j.y)
       ctx.stroke()
     }
+    // Helper bones, as small diamonds: where they point shows how far they go.
     for (const j of joints) {
-      if (j.small || j.tip) continue
+      if (j.small || !j.helps) continue
+      const s = j.i === ed.selected || j.i === this.hover ? 6 : 4
+      ctx.globalAlpha = ed.playing ? 0.6 : 0.95
+      ctx.strokeStyle = ctx.fillStyle = colors.accent
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.moveTo(j.helps.x, j.helps.y)
+      ctx.lineTo(j.x, j.y)
+      ctx.stroke()
+      ctx.beginPath()
+      for (const [dx, dy] of [[0, -s], [s, 0], [0, s], [-s, 0]] as const) ctx.lineTo(j.x + dx, j.y + dy)
+      ctx.closePath()
+      ctx.fill()
+      ctx.lineWidth = 1
+      ctx.strokeStyle = colors.dark
+      ctx.stroke()
+    }
+    for (const j of joints) {
+      if (j.small || j.tip || j.helps) continue
       const minor = this.minor(j.i)
       ctx.globalAlpha = minor && j.i !== ed.selected && j.i !== this.hover ? quiet * 0.55 : quiet
       ctx.beginPath()

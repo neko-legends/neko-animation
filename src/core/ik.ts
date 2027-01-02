@@ -1,4 +1,5 @@
 import { Matrix4, Quaternion, Vector3, type Object3D } from 'three'
+import { partOfTurn } from './helper-step'
 
 export interface LimbSolve {
   /** Turn to apply to the upper bone, then to the middle bone, in world space. */
@@ -131,6 +132,9 @@ export function setWorldRot(o: Object3D, q: Quaternion): void {
   o.quaternion.copy(parentQ.invert().multiply(q)).normalize()
   o.updateMatrixWorld(true)
 }
+
+/** A part of a turn: so much of its bend, and so much of its twist about an axis. Without an axis both go the same part of the way. */
+export const partOf = (q: Quaternion, swing: number, turn: number, axis?: Vector3): Quaternion => new Quaternion(...partOfTurn(q.toArray(), { swing, turn, axis: axis?.toArray() }))
 
 /** Turns a node by a world-space rotation, about its own joint. */
 export function turnInWorld(o: Object3D, turn: Quaternion): void {

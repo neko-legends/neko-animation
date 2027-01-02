@@ -1,6 +1,7 @@
 import { Quaternion, Vector3 } from 'three'
 import { sampleTrack } from './curve'
 import { pinAt, pinWeight, writeKey } from './clip'
+import { helperTurn } from './helper-step'
 import { setWorldRot, solveTwoBone, turnInWorld, worldPos, worldRot } from './ik'
 import type { Limb, Rig } from './rig'
 import { applyPiece, type Motion, type Piece } from './springs'
@@ -19,14 +20,19 @@ export const restValue = (rig: Rig, i: number, channel: Channel): number[] => {
   return channel === 'q' ? r.q.toArray() : (channel === 'p' ? r.p : r.s).toArray()
 }
 
-/** Turns the helpers a share of the way of the part they follow, as the last thing. */
-function follow(rig: Rig): void {
+/** Turns the helpers a part of the way of the bone they copy, as the last thing. */
+export function follow(rig: Rig): void {
   for (const n of rig.nodes) {
     if (!n.follows) continue
-    const lead = rig.nodes[n.follows.node]!
+    const { node, swing, turn, axis, from } = n.follows
+    const { object, rest } = rig.nodes[node]!
     // Both hang from the same part, so how far the other one turned counts for this one as it is.
-    const turned = lead.object.quaternion.clone().multiply(lead.rest.q.clone().invert())
-    n.object.quaternion.identity().slerp(turned, n.follows.share).multiply(n.rest.q)
+    n.object.quaternion.set(...helperTurn(object.quaternion.toArray(), (from ?? rest.q).toArray(), (from ?? n.rest.q).toArray(), { swing, turn, axis: axis?.toArray() }))
+    // A limb that is stretched or made bigger takes its helpers along. One half way down a limb moves half as far.
+    const long = rest.p.lengthSq()
+    const near = long > 1e-12 ? Math.min(1, Math.max(0, n.rest.p.dot(rest.p) / long)) : 1
+    n.object.position.copy(object.position).sub(rest.p).multiplyScalar(near).add(n.rest.p)
+    n.object.scale.copy(object.scale).divide(rest.s).subScalar(1).multiplyScalar(swing).addScalar(1).multiply(n.rest.s)
     n.object.updateMatrixWorld(true)
   }
 }

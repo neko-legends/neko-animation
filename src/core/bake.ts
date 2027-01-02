@@ -23,10 +23,10 @@ export function bake(rig: Rig, clip: Clip, limbs: readonly Limb[] = rig.limbs, m
   const frames = clip.length + 1
   const times = Float32Array.from({ length: frames }, (_, f) => f / clip.fps)
   const pinned = new Set(limbs.filter((l) => clip.pins.some((p) => p.limb === l.id)).flatMap((l) => [l.upper, l.middle, l.end]))
-  const turns = (i: number): boolean => clip.tracks[trackId(rig.nodes[i]!.key, 'q')] !== undefined || pinned.has(i) || swings.has(`${i}q`)
+  const moves = (i: number, c: 'p' | 'q' | 's'): boolean => clip.tracks[trackId(rig.nodes[i]!.key, c)] !== undefined || (c === 'q' && pinned.has(i)) || swings.has(`${i}${c}`)
   const nodes = rig.nodes.flatMap((n, i) =>
     (['p', 'q', 's'] as const)
-      .filter((c) => (n.follows ? c === 'q' && turns(n.follows.node) : clip.tracks[trackId(n.key, c)] || (c === 'q' && turns(i)) || swings.has(`${i}${c}`)))
+      .filter((c) => (n.follows ? moves(n.follows.node, c) && (c !== 's' || n.follows.swing > 0) : moves(i, c)))
       .map((channel) => ({ object: n.object, channel, values: new Float32Array(frames * (channel === 'q' ? 4 : 3)) })),
   )
   for (const object of movers?.objects ?? []) for (const channel of ['p', 'q', 's'] as const) nodes.push({ object, channel, values: new Float32Array(frames * (channel === 'q' ? 4 : 3)) })
@@ -116,6 +116,8 @@ export function importClip(rig: Rig, source: AnimationClip, fps = clipRate(sourc
       for (let f = 0; f <= (still ? 0 : length); f++) keys.push({ f, v: pick(at(f)), e: 'linear' })
       return keys
     }
+    // What a helper does follows from the bone it copies, so keys of its own would only be in the way.
+    if (i !== undefined && rig.nodes[i]!.follows) continue
     if (channel && i !== undefined) {
       const track = make((v) => v)
       const rest = rig.nodes[i]!.rest

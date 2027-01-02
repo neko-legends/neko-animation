@@ -107,6 +107,7 @@ h2 { font-size: 12px; font-weight: 600; margin: 0 0 8px; color: var(--dim); over
 .tree button { display: block; width: 100%; text-align: left; background: none; min-height: 22px; padding-block: 1px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
 .tree .keyed { color: var(--text); }
 .tree .springy::after { content: ''; display: inline-block; width: 14px; height: 8px; margin-left: 7px; background: var(--accent); mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 8'%3E%3Cpath d='M1 4q1.5-6 3 0t3 0 3 0 3 0' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat; }
+.tree .helper::after { content: ''; display: inline-block; width: 6px; height: 6px; margin-left: 8px; background: var(--accent); transform: rotate(45deg) translateY(-1px); }
 .tree .on { background: color-mix(in srgb, var(--accent) 26%, var(--bg)); color: var(--text); }
 input[type='search'] { width: 100%; }
 
@@ -151,7 +152,8 @@ input[type='number']::-webkit-inner-spin-button { display: none; }
 .float header h2 { margin: 0; }
 .float header button { background: none; padding: 3px 6px; }
 .hand-panel { right: 10px; bottom: 10px; width: 404px; max-width: calc(100% - 20px); }
-.weights .hint { margin-bottom: 8px; }
+.weights .hint, .helpers .hint { margin-bottom: 8px; }
+.helpers .hint:last-child { margin: 0; }
 .weights .fields { margin-bottom: 6px; }
 .weights-table { margin: 8px 0; display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
 .weights-table [role='row'] { display: grid; grid-template-columns: 1fr repeat(2, 52px); padding: 2px 0; border-bottom: 1px solid var(--line); }

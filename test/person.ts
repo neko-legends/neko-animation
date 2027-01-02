@@ -1,8 +1,10 @@
 // A human body as a character, and the ninja in an editor, for the tests of skin weights.
 import fs from 'node:fs'
-import { Bone, BufferAttribute, BufferGeometry, Group, MeshBasicMaterial, Skeleton, SkinnedMesh } from 'three'
+import { Bone, BufferAttribute, BufferGeometry, Group, MeshBasicMaterial, Skeleton, SkinnedMesh, Vector3, type Object3D } from 'three'
+import { expect } from 'vitest'
 import { Editor } from '../src/app/editor'
 import { emptyClip } from '../src/core/clip'
+import { findHelpers, withHelpers } from '../src/core/helpers'
 import type { ProjectState } from '../src/core/project'
 import { readBody } from '../src/core/reference'
 import { buildRig, type Rig } from '../src/core/rig'
@@ -68,3 +70,20 @@ export const shown = (mesh: SkinnedMesh): MeshWeights => {
   const [index, weight] = [mesh.geometry.getAttribute('skinIndex'), mesh.geometry.getAttribute('skinWeight')]
   return { joints: Uint16Array.from({ length: index.count * 4 }, (_, i) => index.getComponent(i >> 2, i & 3)), amounts: Float32Array.from({ length: index.count * 4 }, (_, i) => weight.getComponent(i >> 2, i & 3)) }
 }
+
+/** Where the skin is right now, at every `step`th corner. */
+export const skin = (meshes: readonly SkinnedMesh[], step = 5): number[] => meshes.flatMap((m) => {
+  const places = m.geometry.getAttribute('position')
+  return Array.from({ length: Math.ceil(places.count / step) }, (_, i) => m.localToWorld(m.applyBoneTransform(i * step, new Vector3().fromBufferAttribute(places, i * step))).toArray()).flat()
+})
+/** How far the two places that are farthest apart are. */
+export const apart = (a: readonly number[], b: readonly number[]): number => { expect(a.length).toBe(b.length); let most = 0; for (let i = 0; i < a.length; i += 3) most = Math.max(most, Math.hypot(a[i]! - b[i]!, a[i + 1]! - b[i + 1]!, a[i + 2]! - b[i + 2]!)); return most }
+/** The number of a bone. */
+export const at = (rig: Rig, name: string): number => { const i = rig.nodes.findIndex((n) => n.label.replace('mixamorig:', '') === name); expect(i, name).toBeGreaterThanOrEqual(0); return i }
+/** The same character with all the helper bones it can get. */
+export const grown = (rig: Rig): Rig => withHelpers(rig, findHelpers(rig)).rig
+export const skinned = (root: Object3D): SkinnedMesh[] => { const out: SkinnedMesh[] = []; root.traverse((o) => { if ((o as SkinnedMesh).isSkinnedMesh) out.push(o as SkinnedMesh) }); return out }
+
+let one: Promise<Editor> | undefined
+/** The ninja with helpers, and an animation that bends every joint. Only to look at: it is always the same one. */
+export const made = (): Promise<Editor> => (one ??= (async () => { const ed = await open(); await ed.addHelpers(); await ed.addWeightTest(); return ed })())

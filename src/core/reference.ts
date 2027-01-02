@@ -1,4 +1,6 @@
 import { Matrix4, Quaternion, Vector3 } from 'three'
+import { helperLike } from './helpers'
+import { partOf } from './ik'
 import { nowhere, Surface } from './nearest'
 import type { HumanSlot, Rig } from './rig'
 import type { Skin } from './skin'
@@ -9,25 +11,30 @@ type Four = { readonly joints: Uint8Array; readonly amounts: Uint8Array }
 /** A pose the body really was in, and what it looked like there. */
 export interface RealPose { readonly name: string; readonly part: string; readonly moved: readonly Matrix4[]; readonly shape: Float64Array }
 
+/** A helper of the body: it hangs from `up` and copies `low`, as far as `swing` and `turn` say. A twist goes round the line between `from` and `to`. */
+export interface Twin { readonly up: number; readonly low: number; readonly swing: number; readonly turn: number; readonly from: number; readonly to: number }
+/** Weights for the bare joints, with helpers that take half of a turn, and with all the helpers of `helpers.ts`. */
+export type Kind = 'plain' | 'half' | 'full'
+
 /** A human body, and skin weights learned from how real bodies change shape when they bend. */
 export interface Body {
   readonly count: number
   readonly faces: Uint16Array
   readonly slots: readonly HumanSlot[]
-  /** Joints that take half of a turn: between which two slots. They come after the slots in the weights. */
-  readonly halves: readonly (readonly [number, number])[]
+  /** The helpers each kind of weights has. They come after the slots there. */
+  readonly twins: Readonly<Record<Kind, readonly Twin[]>>
   readonly shape: Readonly<Record<Stance, Float64Array>>
   readonly joints: Readonly<Record<Stance, readonly Vector3[]>>
   /** Ends of the left hand, the right hand and the head. */
   readonly tips: Readonly<Record<Stance, readonly Vector3[]>>
-  readonly weights: Readonly<Record<`${Stance}${'half' | 'plain'}`, Four>>
+  readonly weights: Readonly<Record<`${Stance}${Kind}`, Four>>
   /** How each slot moves from the T-pose to the A-pose and into the real poses. */
   readonly toA: readonly Matrix4[]
   readonly real: readonly RealPose[]
 }
 
 interface Head {
-  format: string; points: number; faces: number; unit: number; slots: HumanSlot[]; halves: [number, number][]
+  format: string; points: number; faces: number; unit: number; slots: HumanSlot[]; halves: number[][]; helpers: number[][]
   joints: Record<Stance, number[][]>; tips: Record<Stance, number[][]>; rest: Record<Stance, number[][]>; sets: string[]
   tests: { name: string; part: string; pose: number[][] }[]; testUnit: number
 }
@@ -52,21 +59,23 @@ export function readBody(data: ArrayBuffer): Body {
   const moves = (to: readonly Matrix4[]): Matrix4[] => to.map((m, k) => m.clone().multiply(T[k]!.clone().invert()))
   const vectors = (rows: number[][]): Vector3[] => rows.map((r) => new Vector3().fromArray(r))
   const joints = { T: vectors(head.joints.T), A: vectors(head.joints.A) }
+  const read = (rows: number[][]): Twin[] => rows.map(([up, low, swing, turn, from, to]) => ({ up, low, swing, turn, from, to }) as Twin)
+  const twins = { plain: [], half: read(head.halves), full: read(head.helpers) }
   const real = head.tests.map(({ name, part, pose }): RealPose => {
     const moved = moves(pose.map(frame))
     const left = points(head.testUnit)
-    const guess = bend(shape.T, weights.Thalf, withHalves(moved, head.halves, joints.T))
+    const guess = bend(shape.T, weights.Thalf, withTwins(moved, twins.half, joints.T))
     return { name, part, moved, shape: guess.map((x, i) => x + left[i]!) }
   })
-  return { count: n, faces, slots: head.slots, halves: head.halves, shape, joints, tips: { T: vectors(head.tips.T), A: vectors(head.tips.A) }, weights, toA: moves(A), real }
+  return { count: n, faces, slots: head.slots, twins, shape, joints, tips: { T: vectors(head.tips.T), A: vectors(head.tips.A) }, weights, toA: moves(A), real }
 }
 
-/** Adds the joints that go half of the way: turned half as far about the same place. */
-export function withHalves(moved: readonly Matrix4[], halves: Body['halves'], joints: readonly Vector3[]): Matrix4[] {
-  const turn = (m: Matrix4): Quaternion => new Quaternion().setFromRotationMatrix(m)
-  return [...moved, ...halves.map(([up, low]) => {
-    const a = turn(moved[up]!)
-    const q = a.clone().multiply(new Quaternion().slerp(a.clone().invert().multiply(turn(moved[low]!)), 0.5))
+/** Adds the helpers: each goes its part of the way, about the same place. `joints` are where the joints rest before all this. */
+export function withTwins(moved: readonly Matrix4[], twins: readonly Twin[], joints: readonly Vector3[]): Matrix4[] {
+  const facing = (m: Matrix4): Quaternion => new Quaternion().setFromRotationMatrix(m)
+  return [...moved, ...twins.map(({ up, low, swing, turn, from, to }) => {
+    const a = facing(moved[up]!)
+    const q = a.clone().multiply(partOf(a.clone().invert().multiply(facing(moved[low]!)), swing, turn, joints[to]!.clone().sub(joints[from]!).normalize()))
     const place = joints[low]!.clone().applyMatrix4(moved[up]!)
     return new Matrix4().compose(place.sub(joints[low]!.clone().applyQuaternion(q)), q, ONE)
   })]
@@ -92,7 +101,7 @@ export function bend(points: Float64Array, w: Four, moved: readonly Matrix4[]): 
 /** Where a joint of the body goes in a character: one of its parts, or shared between several. */
 export type Share = readonly (readonly [node: number, share: number])[]
 export interface Stand {
-  /** For every joint of the body, half-way joints last. */
+  /** For every joint of the body, and then for its helpers. */
   readonly go: readonly Share[]
   /** Where the character has each of them. */
   readonly at: readonly Vector3[]
@@ -100,8 +109,9 @@ export interface Stand {
   readonly size: number
   /** Arms straight out is 0, hanging like the A-pose is 1. */
   readonly hang: number
-  /** It has joints that take half of a turn. */
-  readonly halves: boolean
+  /** Which weights suit the helpers it has, and those helpers. */
+  readonly kind: Kind
+  readonly twins: readonly Twin[]
 }
 
 const WANTED: readonly HumanSlot[] = ['center:hips', 'left:upperArm', 'left:lowerArm', 'right:upperArm', 'right:lowerArm', 'left:upperLeg', 'left:lowerLeg', 'left:foot', 'right:upperLeg', 'right:lowerLeg', 'right:foot']
@@ -170,15 +180,14 @@ export function findStand(body: Body, rig: Rig, skin: Pick<Skin, 'at'>): Stand {
     own(`${s}:foot`)
     if (!own(`${s}:toes`)) put(`${s}:toes`, spot(`${s}:foot`).add(step(`${s}:foot`, `${s}:toes`)), go[k(`${s}:foot`)]!)
   }
-  let halves = false
-  body.halves.forEach(([a, b], h) => {
-    const [up1, low] = [go[a]![0]![0], go[b]![0]![0]]
-    const helper = rig.nodes.findIndex((n) => n.follows?.node === low && n.follows.share > 0.3 && n.follows.share < 0.7 && (n.parent === up1 || n.parent === rig.nodes[low]!.parent))
-    if (helper >= 0) halves = true
-    go[body.slots.length + h] = helper >= 0 ? [[helper, 1]] : [...go[a]!, ...go[b]!].map(([i, w]) => [i, w / 2] as const)
-  })
+  const found = (twins: readonly Twin[]): number[] => twins.map((t) => (node(body.slots[t.low]!) === undefined ? -1 : helperLike(rig, node(body.slots[t.low]!)!, t)))
+  // Only helpers that tell a twist from a bend ask for all of them. Someone may also have made just the halves of knees.
+  const kind: Kind = found(body.twins.full).some((n, h) => n >= 0 && body.twins.full[h]!.swing !== body.twins.full[h]!.turn) ? 'full' : found(body.twins.half).some((n) => n >= 0) ? 'half' : 'plain'
+  const twins = body.twins[kind]
+  // What a helper would do that is missing is shared by the two bones beside it.
+  found(twins).forEach((n, h) => { const { up, low, swing } = twins[h]!; go.push(n >= 0 ? [[n, 1]] : [...go[up]!.map(([i, w]) => [i, w * (1 - swing)] as const), ...go[low]!.map(([i, w]) => [i, w * swing] as const)].filter(([, w]) => w > 0)) })
   const droop = (['left', 'right'] as const).map((s) => { const d = spot(`${s}:lowerArm`).sub(spot(`${s}:upperArm`)).normalize(); return Math.asin(Math.max(-1, Math.min(1, -d.y))) * (180 / Math.PI) })
-  return { go, at, size, hang: Math.max(0, Math.min(1, (droop[0]! + droop[1]!) / 2 / 45)), halves }
+  return { go, at, size, hang: Math.max(0, Math.min(1, (droop[0]! + droop[1]!) / 2 / 45)), kind, twins }
 }
 
 const SEGMENTS: readonly (readonly [from: string, to: string])[] = [

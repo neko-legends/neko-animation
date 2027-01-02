@@ -4,7 +4,18 @@ Animate any rigged 3D model in your browser or as a desktop app: a timeline, IK 
 
 ![The free ninja in Neko Animator, both feet pinned in the middle of a sword slash](assets/screenshot.png)
 
-## New: springs and natural joints
+## New: joints that stay thick
+
+![The free ninja's elbow, knee and turning hand, with and without helper bones](assets/helper-bones.jpg)
+
+Bend a knee in a game and it folds like a hose. Turn a hand and the forearm gets thin, like a wrung towel. **Add helper bones** puts small extra bones beside those joints that turn only a part of the way, and the joint keeps its thickness.
+
+- **In the app:** open your character and press **Add helper bones**. A few seconds later it is done. Your animations stay as they are, and every export has the new bones in it.
+- **With an AI:** [connect it](#ai-assistants) and say “Open my character, add helper bones and show me her knees before and after.”
+
+How good it is gets measured against a real human body: the free ninja was 11.0 mm off, and is 6.2 mm off now. Her forearms, with the hands turned over, went from 29 mm to 8 mm.
+
+## Springs and natural joints
 
 For you, or for your AI agent. Click a picture to watch both videos on X.
 
@@ -58,9 +69,13 @@ If a bent arm or leg looks wrong on your character, compare it with a picture th
 - **Props:** put the built-in sword, or your own GLB or FBX model, in a hand or on any bone, and close the fingers around it. It is exported with the character.
 - **Springs.** Select a turret, an antenna, a tail or a body and press **Add spring**: it swings after every move and comes to rest, in every animation, and your keys stay as they are. **Speed** is how many swings it makes each second, **Bounce** how long it swings on, **Amount** how far. A pinned foot holds still while the body above it bounces, and a springy knee, lid or barrel stops where its joint stops. The swing is part of every export, or **Bake to keys** turns it into keys you can edit.
 - **Skin weights from a real body.** Hips that fold, a knee that goes thin, a seat that caves in: often that is not the pose, it is the weights, which say how much each bone moves each bit of skin. **Fix weights** works them out anew from how people really bend. It fits a human body inside your character and gives skin and clothes what lies under them there. Knee guards, soles and buckles stay hard and hold the cloth below them, skirts and long coats hang as before, and fingers, hair and your animations stay as they are.
-  - **Check** says how good the weights are: it puts them on a body whose real shape is known in 13 poses, and measures how many millimetres the skin is off there.
+  - **Check** says how good the weights are: it puts them on a body whose real shape is known in 15 poses, and measures how many millimetres the skin is off there.
   - **Test moves** adds an animation that bends every big joint. Switch **Show the old ones** on and off while it plays, or see in colours which bone moves what.
   - One Undo brings the old weights back. Projects, GLB, VRM and FBX keep the new ones.
+- **Helper bones, so that joints stay thick.** With one bone above a knee and one below, the skin between them cuts the corner. **Add helper bones** gives knees, hips, shoulders, elbows and wrists up to fourteen small bones that turn only a half, a third or two thirds of the way, and works out the weights anew so that they share the skin. What each one does was measured on a real body, not guessed.
+  - They move by themselves, in every animation you have or will make. There is nothing to key, and they show as pink diamonds.
+  - Exports have them with their motion, so they work in any engine. A GLB or VRM also says how each one moves, for a game that turns them live: see [Helper bones in a game](#helper-bones-in-a-game).
+  - **Take them off**, or Undo, and the file is as it was. A character that came with twist bones keeps those.
 - **Machines without bones.** A GLB or FBX made of separate parts opens as a machine: click any part to turn it, move it, key it or give it a spring, and export into the same file. Press **Examples**, then **Machine**, for a little walker with a turret, its springs and two animations. It is made in code and free to use (MIT).
 - **Things, not only bodies.** A chest, a trap or a toy with a few bones: move, turn and **size** any part of it, and key it. Press **Examples**, then **Pumpkin**, for a jack-o'-lantern that pops out of its box on a brass coil: a finished game item made with a few keys and seven springs. See [Free pumpkin](#free-pumpkin-a-springy-game-item).
 - **Action tools for fights and stunts.** Hold Shift and drag along the ruler to choose frames, then use the Action panel:
@@ -99,6 +114,8 @@ The joints of a character keep to what a body can do, for an AI too. When a knee
 `spring` adds, changes, lists, removes and bakes springs, and answers with what it measured: how far the part swings, how many seconds until it is calm, and whether it still moves on the last frame. `open` with `character: "machine"` opens the walker.
 
 `weights` checks how well the skin goes with the bones, works it out anew (`fix`, for the whole body or only `legs`, `arms` or `trunk`), and adds an animation that bends every big joint (`test`), to look at with `picture` before and after. `picture` with `weights_of` shows how much one bone moves each part.
+
+`helper_bones` keeps knees, hips, shoulders, elbows and wrists thick: `add` puts the helper bones in, for the whole body or only `arms` or `legs`, and answers with what each one does and how many millimetres better the skin is. `list` says which there are. Tell the AI what you see and it does the rest: “The knees look like a hose when she sits. Fix that and show me before and after.”
 
 It can also pose from pictures. `reference` puts a picture on a frame and shows it under a grid with pixel numbers, `pose_from` takes the places of the joints, and `compare` shows the picture, the character through the same camera, and both on top of each other. Generate a before and an after picture, let the AI pose the first and last frame, and the move between them is done. `skeleton` saves the coloured skeleton of any frame, to make more pictures from.
 
@@ -153,7 +170,8 @@ Press **Help** in the app for the full list.
 - Springs in exported files were checked with Three.js and Blender, not yet in Unity.
 - “FBX, animation only” has no props in it, so a sword that changes hands needs GLB or the full FBX.
 - How far joints go is the same for everyone: a flexible, trained person. Recorded stunts and sword work sometimes go further, so look before you press Fix joints. Joint limits only act on changes you make and on what swings; motion that is already there stays as it is.
-- **Fix weights** is for characters with arms and legs. It uses the bones that are there and adds none, and each mesh can only use the bones its file gives it. A game has four joints for each point of the skin, and no four bend quite like a person: 12 mm off on average is as good as it gets in a deep squat, 2 to 8 mm in the other poses. A leg that turns about its own length can come out half a millimetre worse than before.
+- **Fix weights** is for characters with arms and legs. It uses the bones that are there, and each mesh can only use the bones its file gives it. A game has four joints for each point of the skin, and no four bend quite like a person: 12 mm off on average is as good as it gets in a deep squat, 2 to 8 mm in the other poses. A leg that turns about its own length can come out half a millimetre worse than before. **Add helper bones** gets nearer.
+- Helper bones get their motion from the app. If your game plays an animation that did not come out of it, the skin on them stays behind: import that animation here once and export it with the character, or [turn them live](#helper-bones-in-a-game). They gain next to nothing for arms straight up, and do nothing for fingers.
 - Dolls with large heads and short, thick arms are not shaped like the body the weights come from. Their legs get better, but look at the shoulders before you keep them, or choose **Legs** alone.
 - Raise the frame rate to 60 before adding a fast spin or flip.
 
@@ -172,6 +190,25 @@ state = stepSpring(state, { q: q.toArray(), p: p.toArray(), arm: arm.toArray(), 
 ```
 
 Start with `state = CALM`. With `chain`, step every piece that hangs from the part too: each with its own `q`, but with `p` and `arm` of the first piece, and its `speed` times 0.94 for each piece before it. Animations that swing by themselves already list their parts in `nekoSpringsOff`. Live springs do not know how far a joint goes, so stop them yourself where that matters, or export the baked swing.
+
+## Helper bones in a game
+
+Animations that come out of the app have the helper bones baked in, so there is nothing to do. Only bones that the game moves by itself, for example feet on stairs, a head that looks at something or a ragdoll, and animations from elsewhere need this. A GLB or VRM keeps with each helper what it does (`extras`: `follows`, `swing`, `turn`, `axis`), and `helperTurn` from [`src/core/helper-step.ts`](src/core/helper-step.ts), a small file with no imports that you can copy, says how it stands.
+
+```js
+// Once, when the GLB has loaded and nothing has moved yet.
+const helpers = []
+model.traverse((bone) => {
+  const h = bone.userData
+  if (!h.follows) return
+  const lead = bone.parent.getObjectByName(THREE.PropertyBinding.sanitizeNodeName(h.follows))
+  helpers.push({ h, bone, lead, start: h.from ?? lead.quaternion.toArray(), rest: h.from ?? bone.quaternion.toArray() })
+})
+// Each frame, after everything else has moved the bones.
+for (const { h, bone, lead, start, rest } of helpers) bone.quaternion.fromArray(helperTurn(lead.quaternion.toArray(), start, rest, h))
+```
+
+For another engine, write those few lines in its own language. They use nothing of Three.js but the rotations of the bones.
 
 ## Free ninja and sword
 
@@ -236,4 +273,6 @@ npm run dist      # release/Neko-Animation_<version>_amd64.AppImage
 
 MIT, and that covers everything in this repository: the app, the mannequin, the ninja, her animations, the sword, the walker and the pumpkin.
 
-One file is the exception: the human body that **Fix weights** learns from, [`public/body/person.bin`](public/body), is made from the [Momentum Human Rig](https://github.com/facebookresearch/MHR) by Meta Platforms, Inc. and affiliates, under the Apache License 2.0. If you copy it, keep the [licence](public/body/LICENSE-MHR.txt) and the [notice](public/body/NOTICE.txt) with it. How the file was made is in [`scripts/body`](scripts/body).
+One file is the exception: the human body that **Fix weights** and **Add helper bones** learn from, [`public/body/person.bin`](public/body), is made from the [Momentum Human Rig](https://github.com/facebookresearch/MHR) by Meta Platforms, Inc. and affiliates, under the Apache License 2.0. If you copy it, keep the [licence](public/body/LICENSE-MHR.txt) and the [notice](public/body/NOTICE.txt) with it. How the file was made is in [`scripts/body`](scripts/body).
+
+Helper bones are an old trick of game artists. A [post by KASGAMESTUDIO](https://x.com/KASGAMESTUDIO/status/2138607853392773198) gave us the idea to let the app do it.

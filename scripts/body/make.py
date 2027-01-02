@@ -2,7 +2,8 @@
 
 The Momentum Human Rig (MHR) was made from scans of people. It knows how a body changes shape when it bends: a knee stays
 thick, a seat goes round. A game has to do with four joints for each point of the skin. So this bends the body 400 times and
-finds, for each point, the four joints and how much of each that come closest to where the point really goes.
+finds, for each point, the four joints and how much of each that come closest to where the point really goes. It does that
+for the bare joints, for characters with joints that turn half as far, and for all helper bones of `src/core/helpers.ts`.
 
     python make.py MHR_CODE MHR_DATA ../../public/body/person.bin
 """
@@ -23,20 +24,40 @@ BONES = {'center:hips': 'root', 'center:spine1': 'c_spine1', 'center:spine2': 'c
 PARENT_OF = {'center:spine1': 'center:hips', 'center:spine2': 'center:spine1', 'center:spine3': 'center:spine2', 'center:neck': 'center:spine3', 'center:head': 'center:neck'}
 CHILD_OF = {'center:hips': 'center:spine1', 'center:spine1': 'center:spine2', 'center:spine2': 'center:spine3', 'center:spine3': 'center:neck', 'center:neck': 'center:head'}
 ALSO = {}        # joints of MHR that are one joint here
-HALVES = []      # helpers that turn half as far as the joint below: name, above, below
+# Helpers copy the joint below and hang from the one above, but go only a part of the way: name, above, below, share of a bend,
+# share of a twist, and the two joints the twist goes along.
+HALVES = []      # those that go half of both
+HELPERS = []     # all that `src/core/helpers.ts` adds. Chosen one by one: always the one that brought the skin nearest to the real body
 for side, s in (('left', 'l'), ('right', 'r')):
     for name, joint in (('shoulder', 'clavicle'), ('upperArm', 'uparm'), ('lowerArm', 'lowarm'), ('hand', 'wrist'), ('upperLeg', 'upleg'), ('lowerLeg', 'lowleg'), ('foot', 'subtalar'), ('toes', 'ball')):
         BONES[f'{side}:{name}'] = f'{s}_{joint}'
     for a, b in (('shoulder', 'upperArm'), ('upperArm', 'lowerArm'), ('lowerArm', 'hand'), ('upperLeg', 'lowerLeg'), ('lowerLeg', 'foot'), ('foot', 'toes')):
         CHILD_OF[f'{side}:{a}'] = f'{side}:{b}'
     ALSO |= {f'{s}_{j}': f'{side}:foot' for j in ('foot', 'talocrural', 'transversetarsal')}
-    HALVES += [(f'{side}:seat', 'center:hips', f'{side}:upperLeg'), (f'{side}:knee', f'{side}:upperLeg', f'{side}:lowerLeg'), (f'{side}:plate', f'{side}:shoulder', f'{side}:upperArm'), (f'{side}:elbow', f'{side}:upperArm', f'{side}:lowerArm')]
+    HALVES += [(f'{side}:{name}', up if ':' in up else f'{side}:{up}', f'{side}:{low}', .5, .5, f'{side}:{low}', CHILD_OF[f'{side}:{low}']) for name, up, low in (('seat', 'center:hips', 'upperLeg'), ('knee', 'upperLeg', 'lowerLeg'), ('plate', 'shoulder', 'upperArm'), ('elbow', 'upperArm', 'lowerArm'))]
+    HELPERS += [(f'{side}:{name}', up if ':' in up else f'{side}:{up}', f'{side}:{low}', bend, twist, f'{side}:{a}', f'{side}:{b}') for name, up, low, bend, twist, a, b in (
+        ('wrist1', 'lowerArm', 'hand', 0, 1 / 3, 'lowerArm', 'hand'), ('wrist2', 'lowerArm', 'hand', 0, 2 / 3, 'lowerArm', 'hand'),
+        ('armTwist', 'shoulder', 'upperArm', 1, .5, 'upperArm', 'lowerArm'), ('elbow', 'upperArm', 'lowerArm', .5, .5, 'lowerArm', 'hand'),
+        ('legTwist', 'center:hips', 'upperLeg', 1, .5, 'upperLeg', 'lowerLeg'), ('seat', 'center:hips', 'upperLeg', 1 / 3, 1 / 3, 'upperLeg', 'lowerLeg'), ('knee', 'upperLeg', 'lowerLeg', .5, .5, 'lowerLeg', 'foot'))]
+# Where each of those works: how far along those two joints, and how far round there, as a part of the way between them. Farther
+# off it costs. Otherwise a thigh would want five or six joints, and where neighbours then lose different ones the skin has a notch.
+REACH = dict(wrist1=(.36, .42), wrist2=(.74, .42), armTwist=(0, .6), elbow=(0, .35), legTwist=(0, .6), seat=(0, .45), knee=(0, .35))
 PLACE = {'l_subtalar': 'l_talocrural', 'r_subtalar': 'r_talocrural'}   # an ankle sits where the foot starts to bend
 
 
 def matrix(q):
     x, y, z, w = np.moveaxis(q, -1, 0)
     return np.stack([np.stack([1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)], -1), np.stack([2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)], -1), np.stack([2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)], -1)], -2)
+
+
+def part(q, axis, bend, twist):
+    """A part of a turn: so much of its bend, and so much of its twist about the axis."""
+    if bend == twist:
+        return Rotation.from_rotvec(q.as_rotvec() * bend)
+    x = q.as_quat(canonical=True)
+    own = np.r_[axis * (x[:3] @ axis), x[3]]
+    own = Rotation.from_quat(own / np.linalg.norm(own))
+    return Rotation.from_rotvec((q * own.inv()).as_rotvec() * bend) * Rotation.from_rotvec(own.as_rotvec() * twist)
 
 
 def skinned(v, T, w):
@@ -122,8 +143,8 @@ class Human:
 
 # ---------- the same body on the joints of a game ----------
 class Puppet:
-    def __init__(s, human, halves, rest):
-        s.h, s.halves, s.names = human, halves, list(BONES) + [x[0] for x in halves]
+    def __init__(s, human, helpers, rest):
+        s.h, s.helpers, s.names = human, helpers, list(BONES) + [x[0] for x in helpers]
         s.points, s.rest = human(rest)
 
     def place(s, bone):
@@ -139,10 +160,11 @@ class Puppet:
             t = k[i, :3] / 100 - r @ (s.rest[i, :3] / 100)
             of[n] = r, t
             out.append(np.c_[r, t])
-        for _, up, low in s.halves:
+        for _, up, low, bend, twist, a, b in s.helpers:
             (ru, tu), (rl, _) = of[up], of[low]
             c = s.rest[s.h.at[BONES[low]], :3] / 100
-            r = ru @ Rotation.from_rotvec(Rotation.from_matrix(ru.T @ rl).as_rotvec() * .5).as_matrix()
+            along = s.place(b) - s.place(a)
+            r = ru @ part(Rotation.from_matrix(ru.T @ rl), along / np.linalg.norm(along), bend, twist).as_matrix()
             out.append(np.c_[r, ru @ c + tu - r @ c])
         return np.stack(out)
 
@@ -168,8 +190,8 @@ class Puppet:
                 has = has | ((beside @ has.astype(float)) > 0)
             return has
         out = grow(amount > .002, 4) & (grow(amount > .02, 3) | (amount > .002))
-        for name, up, low in s.halves:
-            out[:, col[name]] = out[:, col[up]] & out[:, col[low]]
+        for name, up, low, bend, *_ in s.helpers:
+            out[:, col[name]] = (out[:, col[up]] | (bend == 1)) & (out[:, col[low]] | (bend == 0))
         return out
 
     def farther(s):
@@ -182,9 +204,14 @@ class Puppet:
             d = b - a
             t = np.clip(((s.points - a) @ d) / max(d @ d, 1e-9), 0, 1)
             away[:, i] = np.linalg.norm(s.points - a - t[:, None] * d, axis=1)
-        for n, up, low in s.halves:
-            away[:, s.names.index(n)] = np.minimum(away[:, s.names.index(up)], away[:, s.names.index(low)])
-        return np.maximum(0, away - away.min(1, keepdims=True) - .02)
+        for n, up, low, bend, *_ in s.helpers:
+            away[:, s.names.index(n)] = np.minimum(away[:, s.names.index(up)] if bend < 1 else np.inf, away[:, s.names.index(low)] if bend > 0 else np.inf)
+        away = np.maximum(0, away - away.min(1, keepdims=True) - .02)
+        if s.helpers is HELPERS:
+            for n, *_, a, b in s.helpers:
+                (at, reach), a, b = REACH[n.split(':')[1]], s.place(a), s.place(b)
+                away[:, s.names.index(n)] += 4 * np.maximum(0, np.linalg.norm(s.points - a - (b - a) * at, axis=1) - reach * np.linalg.norm(b - a))
+        return away
 
     def learn(s, V, T):
         """The best four joints for every point, and how much of each: least squares, none below zero, all together one."""
@@ -253,7 +280,8 @@ def t_pose(h):
     return arm('l', x) | arm('r', x)
 
 
-def random_poses(n, seed):
+def random_poses(n, seed, turning=False):
+    """Poses a body can take. With `turning` arms, hands and legs also turn about themselves as far as they go."""
     r = np.random.default_rng(seed)
     u = lambda a, b: R(r.uniform(a, b))
     out = []
@@ -266,6 +294,9 @@ def random_poses(n, seed):
         for a, bend, lean, twist in ((1, (-12, 28), 11, 12), (2, (-12, 28), 11, 12), (3, (-8, 18), 8, 12)):
             p |= {f'spine{a}_rz_flexible': u(*bend), f'spine{a}_ry_flexible': u(-lean, lean), f'spine{a}_rx_flexible': u(-twist, twist)}
         p |= {'neck_bend': u(-22, 28), 'neck_lean': u(-18, 18), 'neck_twist': u(-28, 28), 'head_bend': u(-18, 22), 'head_lean': u(-10, 10), 'head_twist': u(-24, 24)}
+        if turning:
+            for s in 'lr':
+                p |= {f'{s}_lowarm_twist': u(-126, 57), f'{s}_uparm_twist': u(-70, 80), f'{s}_upleg_twist': u(-45, 35), f'{s}_elbow_bend': u(-29, 112), f'{s}_knee_bend': u(0, 150)}
         out.append(p)
     return out
 
@@ -284,6 +315,8 @@ TESTS = [
     ('Arms up', 'arms', both(uparm_ry=R(95), uparm_rz=R(40), clavicle_ry=R(22))),
     ('Elbows bent 120°', 'arms', both(elbow_bend=R(87))),
     ('Bent forward', 'trunk', {'spine1_rz_flexible': R(26), 'spine2_rz_flexible': R(26), 'spine3_rz_flexible': R(15), 'neck_bend': R(20)}),
+    ('Hands turned 120°', 'forearms', both(lowarm_twist=-R(120))),
+    ('Arms turned 70°', 'arms', both(uparm_twist=R(78))),
     ('Turned and leaning', 'trunk', {'spine1_rx_flexible': R(12), 'spine2_rx_flexible': R(12), 'spine3_rx_flexible': R(12), 'spine1_ry_flexible': R(9), 'spine2_ry_flexible': R(9), 'neck_twist': R(25)}),
 ]
 
@@ -309,15 +342,17 @@ def quarter(W):
 def main(code, data, file):
     h = Human(code, data)
     rest = {'T': t_pose(h), 'A': {}}
-    bent = [h(p) for p in random_poses(400, 5)]
-    V, unseen = np.stack([v for v, _ in bent]), [h(p) for p in random_poses(60, 77)]
     sets, puppets = {}, {}
-    for stance in 'TA':
-        for kind, halves in (('half', HALVES), ('plain', [])):
-            p = puppets[stance + kind] = Puppet(h, halves, rest[stance])
-            W = sets[stance + kind] = p.learn(V, np.stack([p.joints(k) for _, k in bent]))
-            off = np.linalg.norm(skinned(p.points, np.stack([p.joints(k) for _, k in unseen]), W) - np.stack([v for v, _ in unseen]), axis=2) * 1000
-            print(f'{stance}-pose, {kind}: {off.mean():.1f} mm off on average in 60 poses it has not seen, {np.percentile(off, 95):.0f} at the worst twentieth')
+    # Without helpers a forearm that turns has to fold whatever the weights are, so those sets learn from small twists.
+    for turning, kinds in ((False, (('half', HALVES), ('plain', []))), (True, (('full', HELPERS),))):
+        bent, unseen = [h(p) for p in random_poses(400, 5, turning)], [h(p) for p in random_poses(60, 77, True)]
+        V, U = (np.stack([v for v, _ in x]) for x in (bent, unseen))
+        for stance in 'TA':
+            for kind, helpers in kinds:
+                p = puppets[stance + kind] = Puppet(h, helpers, rest[stance])
+                W = sets[stance + kind] = p.learn(V, np.stack([p.joints(k) for _, k in bent]))
+                off = np.linalg.norm(skinned(p.points, np.stack([p.joints(k) for _, k in unseen]), W) - U, axis=2) * 1000
+                print(f'{stance}-pose, {kind}: {off.mean():.1f} mm off on average in 60 poses it has not seen, {np.percentile(off, 95):.0f} at the worst twentieth')
     T = puppets['Thalf']
     shape = {s: np.round(puppets[s + 'half'].points * POINTS_PER_METRE) for s in 'TA'}
     frames = lambda k: [[*np.round(k[h.at[j], 3:7], 5).tolist(), *np.round(k[h.at[j], :3] / 100, 5).tolist()] for j in BONES.values()]
@@ -330,11 +365,12 @@ def main(code, data, file):
         v, k = h(rest['T'] | pose)
         left += np.round((v - skinned(shape['T'] / POINTS_PER_METRE, T.joints(k)[None], W)[0]) * TEST_UNITS).astype('<i2').tobytes()
         tests.append(dict(name=name, part=part, pose=frames(k)))
+    slot = list(BONES).index
     spots = lambda names, k: [np.round(k[h.at[PLACE.get(j, j)], :3] / 100, 4).tolist() for j in names]
     head = json.dumps(dict(
         format='neko-body', version=1,
         about='A human body, and skin weights learned from how the Momentum Human Rig (MHR, Meta Platforms, Apache License 2.0) changes shape. Changed from the original: a slim build, simplified joints, knee hinges moved back, new weights. See LICENSE-MHR.txt.',
-        points=len(W), faces=len(h.faces), unit=1 / POINTS_PER_METRE, slots=list(BONES), halves=[[list(BONES).index(a), list(BONES).index(b)] for _, a, b in HALVES],
+        points=len(W), faces=len(h.faces), unit=1 / POINTS_PER_METRE, slots=list(BONES), **{key: [[slot(a), slot(b), round(bend, 6), round(twist, 6), slot(c), slot(d)] for _, a, b, bend, twist, c, d in x] for key, x in (('halves', HALVES), ('helpers', HELPERS))},
         joints={s: spots(BONES.values(), puppets[s + 'half'].rest) for s in 'TA'}, tips={s: spots(('l_middle1', 'r_middle1', 'c_head_null'), puppets[s + 'half'].rest) for s in 'TA'},
         rest={s: frames(puppets[s + 'half'].rest) for s in 'TA'}, sets=list(sets), tests=tests, testUnit=1 / TEST_UNITS), separators=(',', ':')).encode()
     head += b' ' * (-len(head) % 4)

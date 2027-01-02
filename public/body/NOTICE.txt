@@ -3,7 +3,8 @@ Copyright (c) Meta Platforms, Inc. and affiliates.
 https://github.com/facebookresearch/MHR
 Licensed under the Apache License, Version 2.0. See LICENSE-MHR.txt.
 
-Changed by Neko Legends: one slim build in two resting poses and 13 test poses instead of the full model,
+Changed by Neko Legends: one slim build in two resting poses and 15 test poses instead of the full model,
 22 joints instead of 127, knee hinges moved back to 47% of the depth of the knee, and new skin weights
-with at most four joints for each point, learned from how the original changes shape.
+with at most four joints for each point, also for helper joints that turn a part of the way, learned from
+how the original changes shape.
 scripts/body/make.py in https://github.com/neko-legends/neko-animation does all of this.

@@ -1,6 +1,7 @@
 import { Euler, MathUtils, Quaternion } from 'three'
 import { setFps, setLength } from '../core/clip'
 import { HAND_SHAPES } from '../core/hands'
+import { helperSays } from '../core/helpers'
 import type { Prop } from '../core/props'
 import type { Limb } from '../core/rig'
 import { easeAt, posesAround } from '../core/tween'
@@ -99,7 +100,8 @@ export function leftPanel(ed: Editor, root: HTMLElement): void {
       rows.forEach((r, i) => {
         r.classList.toggle('on', i === ed.selected)
         r.classList.toggle('springy', springs.has(ed.rig.nodes[i]!.key))
-        r.title = springs.has(ed.rig.nodes[i]!.key) ? 'Swings by itself' : ''
+        r.classList.toggle('helper', ed.byItself(i))
+        r.title = springs.has(ed.rig.nodes[i]!.key) ? 'Swings by itself' : ed.byItself(i) ? helperSays(ed.rig, i) : ''
         const key = ed.rig.nodes[i]!.key
         r.classList.toggle('keyed', ed.clip.tracks[trackId(key, 'q')] !== undefined || ed.clip.tracks[trackId(key, 'p')] !== undefined)
       })
@@ -112,11 +114,11 @@ export function leftPanel(ed: Editor, root: HTMLElement): void {
     return s
   }
 
-  let limbs = ed.limbs
+  let [limbs, rig] = [ed.limbs, ed.rig]
   ed.on((e) => {
-    if (e === 'model' || limbs !== ed.limbs) {
+    if (e === 'model' || limbs !== ed.limbs || rig !== ed.rig) {
       if (e === 'model') filter = ''
-      limbs = ed.limbs
+      ;[limbs, rig] = [ed.limbs, ed.rig]
       build()
     } else if (!ed.playing || (e !== 'frame' && e !== 'play')) run()
   })
@@ -132,8 +134,9 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
     const joints = jointSection(ed)
     const spring = springSection(ed)
     const weights = weightSection(ed)
-    updates.push(joints.update, spring.update, action.update, weights.update)
-    root.replaceChildren(boneSection(), joints.el, spring.el, poseSection(), action.el, ...handSection(), propSection(), weights.el, ...faceSection())
+    // A helper bone has no joint and no spring of its own.
+    updates.push(joints.update, spring.update, () => { joints.el.hidden = spring.el.hidden = ed.byItself(ed.selected) }, action.update, weights.update)
+    root.replaceChildren(boneSection(), joints.el, spring.el, poseSection(), action.el, ...handSection(), propSection(), ...weights.els, ...faceSection())
     run()
   }
 
@@ -176,12 +179,20 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
       h('div', { class: 'xyz' }, h('span', {}, 'Turn'), ...rot.map((r) => r.el)), posRow,
       h('div', { class: 'xyz', title: '1 is as the model was made. Everything that hangs from it grows along.' }, h('span', {}, 'Size'), size.el), h('div', { class: 'row' }, custom))
     const empty = h('p', { class: 'hint' }, 'Click a joint, or the body itself, to select a bone or part. Drag the square handles to move hands and feet.')
+    const says = h('p', { class: 'hint' })
+    const lead = button('', 'Go to the bone that it goes along with', () => { const f = ed.rig.nodes[ed.selected]?.follows; if (f) ed.select(f.node) })
+    const helper = h('div', { class: 'helpers' }, says, h('div', { class: 'row' }, lead))
     updates.push(() => {
       const n = ed.rig.nodes[ed.selected]
       name.textContent = n ? n.label : 'Nothing selected'
-      body.hidden = !n
+      body.hidden = !n || !!n.follows
+      helper.hidden = !n?.follows
       empty.hidden = !!n
-      if (!n) return
+      if (n?.follows) {
+        says.textContent = `A helper bone moves by itself. ${helperSays(ed.rig, ed.selected)}`
+        lead.textContent = `Select ${ed.rig.nodes[n.follows.node]!.label}`
+      }
+      if (!n || n.follows) return
       const e = read(n.rest.q, now('q'))
       ;[e.x, e.y, e.z].forEach((v, i) => rot[i]!.set(Math.round(MathUtils.radToDeg(v) * 10) / 10))
       ed.keyed(ed.selected, 'p').forEach((v, i) => pos[i]!.set(v))
@@ -195,7 +206,7 @@ export function rightPanel(ed: Editor, root: HTMLElement, addProp: (bone: number
       custom.hidden = ed.rig.limbs.some((l) => l.end === ed.selected)
       custom.textContent = isTip ? 'Remove IK limb' : 'Make IK limb'
     })
-    return h('section', {}, name, empty, body)
+    return h('section', {}, name, empty, body, helper)
   }
 
   const poseSection = (): HTMLElement => {

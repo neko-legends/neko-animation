@@ -47,7 +47,8 @@ export function bodiesOf(rig: Rig): readonly (Body | undefined)[] {
     if (!at || !index || !weight) continue
     const area = surface(m.geometry)
     const places = m.skeleton.bones.map((b, k) => b.matrixWorld.clone().multiply(m.skeleton.boneInverses[k]!).multiply(m.bindMatrix))
-    const nodes = m.skeleton.bones.map((b) => rig.byObject.get(b) ?? -1)
+    // What hangs on a helper belongs to the bone that it helps.
+    const nodes = m.skeleton.bones.map((b) => { const i = rig.byObject.get(b) ?? -1; const f = rig.nodes[i]?.follows; return f?.swing ? f.node : i })
     for (let v = 0; v < at.count; v++) for (let k = 0; k < 4; k++) {
       const [w, b] = [weight.getComponent(v, k), index.getComponent(v, k)]
       if (w > 0 && (nodes[b] ?? -1) >= 0) add(nodes[b]!, (p.fromBufferAttribute(at, v).applyMatrix4(places[b]!), w * area[v]! * size(places[b]!)))
@@ -227,7 +228,7 @@ export function swing(rig: Rig, clip: Clip, springs: readonly Spring[], limbs: r
     if (spring.chain) {
       const inside = new Set(members)
       // A part with a spring of its own starts again from there.
-      rig.nodes.forEach((n, i) => { if (inside.has(n.parent) && !own.has(`${n.key}|${spring.kind}`)) { inside.add(i); members.push(i) } })
+      rig.nodes.forEach((n, i) => { if (inside.has(n.parent) && !n.follows && !own.has(`${n.key}|${spring.kind}`)) { inside.add(i); members.push(i) } })
     }
     const over = above(root)
     const held = pinned.some((l) => over.has(l.upper) && ![l.upper, l.middle, l.end].includes(root))

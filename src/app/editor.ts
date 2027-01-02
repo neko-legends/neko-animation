@@ -3,8 +3,9 @@ import { bakeForFile, bakeForThree, importClip } from '../core/bake'
 import * as C from '../core/clip'
 import { reduceTrack, sampleTrack } from '../core/curve'
 import type { FbxImage } from '../core/fbx'
-import { attachGlb, injectAnimations, injectWeights, noteAnimations, readGlb } from '../core/glb'
+import { attachGlb, injectAnimations, injectBones, injectWeights, noteAnimations, readGlb } from '../core/glb'
 import { aimHand, HAND_SHAPES, handPose, readHand, type HandPose, type HandShape, type HandSide } from '../core/hands'
+import { findHelpers, helperNotes, ownTwists, posable, withHelpers, type Helper, type HelperPart } from '../core/helpers'
 import { setWorldRot, turnInWorld, worldPos, worldRot } from '../core/ik'
 import { MACHINE, machineState } from '../core/machine'
 import { findFaults, mendJoints, type Fault } from '../core/joints'
@@ -43,6 +44,8 @@ interface Doc {
   readonly springs: readonly Spring[]
   readonly natural: boolean
   readonly joints: Readonly<Record<string, JointLimit>>
+  /** Helper bones the file does not have. */
+  readonly helpers: readonly Helper[]
   /** Skin weights that are not those of the file. */
   readonly skin: SkinWeights
 }
@@ -59,9 +62,11 @@ interface Step { readonly doc: Doc; readonly label: string }
 
 const HISTORY = 200
 const AS_MADE: SkinWeights = new Map()
+const NO_HELPERS: readonly Helper[] = []
 
 /** Everything the app knows and every change it can make. The panels only call into this. */
 export class Editor {
+  /** What is open, with the helper bones that were added to it. */
   model: LoadedModel = mannequinModel()
   frame = 0
   playing = false
@@ -105,6 +110,10 @@ export class Editor {
   private propModels = new Map<string, Object3D>([[BUILT_IN, makeSword()]])
   private held = new Map<string, { prop: Prop; object: Object3D }>()
   private listeners = new Set<(e: EditorEvent) => void>()
+  /** The model as its file has it, and the helper bones it carries right now. */
+  private bare: LoadedModel = this.model
+  private grown: { readonly helpers: readonly Helper[]; readonly take?: () => void } = { helpers: NO_HELPERS }
+  private openHelpers: { model: LoadedModel; list: readonly Helper[]; twists: readonly string[] } | undefined
   /** The weights the meshes wear right now. */
   private worn: SkinWeights = AS_MADE
   private body: Promise<Body> | undefined
@@ -118,12 +127,12 @@ export class Editor {
 
   constructor() {
     const clip = demoClip(this.model)
-    this.doc = { clips: [clip], active: clip.id, ik: new Set(this.model.rig.limbs.map((l) => l.id)), customTips: [], props: [], springs: [], natural: true, joints: {}, skin: AS_MADE }
+    this.doc = { clips: [clip], active: clip.id, ik: new Set(this.model.rig.limbs.map((l) => l.id)), customTips: [], props: [], springs: [], natural: true, joints: {}, helpers: NO_HELPERS, skin: AS_MADE }
   }
 
   on(fn: (e: EditorEvent) => void): void { this.listeners.add(fn) }
   emit(e: EditorEvent): void {
-    if (e === 'doc' || e === 'model') this.hangProps()
+    if (e === 'doc' || e === 'model') { this.grow(); this.hangProps() }
     if (e === 'doc' || e === 'model' || e === 'view') this.dress()
     for (const fn of this.listeners) fn(e)
   }
@@ -302,9 +311,13 @@ export class Editor {
   tipLimb(i: number): Limb | undefined { return this.limbs.find((l) => l.end === i) }
   /** A bone of something that is not a body, like a lid or a spring: it may leave its joint. */
   private loose(i: number): boolean { return this.rig.human.size < 10 && this.rig.nodes[i]!.parent >= 0 }
+  /** A helper bone copies another bone and cannot be posed. */
+  byItself(i: number): boolean { return this.rig.nodes[i]?.follows !== undefined }
+  /** The bone to pose where this one moves the skin. */
+  posable(i: number): number { return posable(this.rig, i) }
   /** Can this bone be dragged to a new place (body, a hand or foot with IK, or any part of a thing)? */
   movable(i: number): boolean {
-    if (i < 0) return false
+    if (i < 0 || this.byItself(i)) return false
     const limb = this.tipLimb(i)
     if (limb) return this.ikOn(limb.id) || this.pinOf(limb.id) !== undefined
     if (this.doc.joints[this.rig.nodes[i]!.key]?.kind === 'slider') return true
@@ -328,7 +341,9 @@ export class Editor {
     this.write(changes, label, true)
   }
   /** `within` keeps the other frames a wide change counts for inside the limits too. */
-  private write(changes: readonly [number, Channel][], label: string, within = false): void {
+  private write(all: readonly [number, Channel][], label: string, within = false): void {
+    const changes = all.filter(([i]) => !this.byItself(i))
+    if (!changes.length && all.length) { this.refresh(); return }
     const f = this.wholeFrame
     if (!within) this.forgetStops()
     this.rig.root.updateMatrixWorld(true)
@@ -475,7 +490,7 @@ export class Editor {
     const human = [...new Set(this.rig.human.values())]
     const base = human.length >= 10 ? human : this.rig.nodes.map((_, i) => i)
     const used = this.rig.nodes.flatMap((n, i) => ((['q', 'p', 's'] as const).some((c) => this.clip.tracks[trackId(n.key, c)]) ? [i] : []))
-    return [...new Set([...base, ...used])]
+    return [...new Set([...base, ...used])].filter((i) => !this.byItself(i))
   }
   private withMoves = (bones: readonly number[]): [number, Channel][] =>
     bones.flatMap((i): [number, Channel][] => {
@@ -486,7 +501,7 @@ export class Editor {
 
   /** Keys the pose you see, for the whole body or only the selected bone. */
   keyPose(onlySelected = false): void {
-    if (onlySelected && this.selected < 0) return
+    if (onlySelected && (this.selected < 0 || this.byItself(this.selected))) return
     this.poseKeys()
     const f = this.wholeFrame
     let clip = this.clip
@@ -652,6 +667,7 @@ export class Editor {
   jointOf(i: number): JointLimit | undefined { return this.doc.joints[this.rig.nodes[i]!.key] }
   /** Chooses what kind of joint a bone is. Without one it is natural again, or free. Existing keys stay as they are. */
   setJoint(i: number, limit: JointLimit | undefined): void {
+    if (this.byItself(i)) throw new Error(`${this.rig.nodes[i]!.label} is a helper bone and moves by itself.`)
     const { [this.rig.nodes[i]!.key]: _, ...others } = this.doc.joints
     const good = limit && checkJoint(limit)
     if (limit && !good) throw new Error('A hinge or slider needs a direction and two numbers, and a ball needs how far it tips and twists.')
@@ -739,7 +755,7 @@ export class Editor {
       const clips = this.doc.clips.map((c) => ({ ...c, pins: c.pins.filter((p) => p.limb !== id) }))
       this.commit({ ...this.doc, clips, ik, customTips: this.doc.customTips.filter((k) => k !== key) }, 'Remove IK limb')
     } else {
-      const limb = customLimb(this.rig, i)
+      const limb = this.byItself(i) ? undefined : customLimb(this.rig, i)
       if (!limb) return false
       this.commit({ ...this.doc, ik: new Set([...this.doc.ik, limb.id]), customTips: [...this.doc.customTips, key] }, 'Add IK limb')
     }
@@ -930,6 +946,7 @@ export class Editor {
   addSpring(i: number, preset?: string, change: Partial<SpringShape> = {}): Spring {
     const n = this.rig.nodes[i]
     if (!n) throw new Error('Select the part that should swing first.')
+    if (n.follows) throw new Error(`${n.label} is a helper bone and swings with ${this.rig.nodes[n.follows.node]!.label}. Give that one the spring.`)
     const taken = this.springsOf(i).map((s) => s.kind)
     let shape = { ...PRESETS[preset ?? presetFor(n.label)]!, ...change }
     if (taken.includes(shape.kind) && change.kind === undefined && preset === undefined) shape = { ...PRESETS[shape.kind === 'turn' ? 'Suspension' : 'Turret']!, ...change }
@@ -1011,7 +1028,7 @@ export class Editor {
   get doll(): boolean { return isDoll(this.rig) }
   /** What was measured before, if nothing has changed since. */
   get weightReport(): WeightReport | undefined {
-    const known = this.readings.get(this.model)
+    const known = this.readings.get(this.bare)
     const [file, now] = [known?.get(AS_MADE), known?.get(this.doc.skin.size ? this.doc.skin : AS_MADE)]
     return file && now ? { file, now } : undefined
   }
@@ -1033,8 +1050,8 @@ export class Editor {
   /** Measures how the skin behaves in poses whose real shape is known. */
   checkWeights(): Promise<WeightReport> {
     return this.withBody((body) => {
-      const known = this.readings.get(this.model) ?? new Map<SkinWeights, readonly WeightReading[]>()
-      this.readings.set(this.model, known)
+      const known = this.readings.get(this.bare) ?? new Map<SkinWeights, readonly WeightReading[]>()
+      this.readings.set(this.bare, known)
       const open = [AS_MADE, ...(this.doc.skin.size ? [this.doc.skin] : [])].filter((s) => !known.has(s))
       if (open.length) checkWeights(this.rig, body, open.map((s) => (s === AS_MADE ? undefined : s))).forEach((r, k) => known.set(open[k]!, r))
       return this.weightReport!
@@ -1048,7 +1065,56 @@ export class Editor {
     })
     return this.checkWeights()
   }
-  resetWeights(): void { if (this.doc.skin.size) this.commit({ ...this.doc, skin: AS_MADE }, 'Weights of the file') }
+  /** Back to the weights, and the bones, of the file. */
+  resetWeights(): void { if (this.doc.skin.size || this.helpers.length) this.commit({ ...this.doc, helpers: NO_HELPERS, skin: AS_MADE }, 'Weights of the file') }
+
+  /** Helper bones that were added here. */
+  get helpers(): readonly Helper[] { return this.doc.helpers }
+  /** Helper bones this character could still get. */
+  get missingHelpers(): readonly Helper[] { return this.lookForHelpers().list }
+  /** Twist bones the character came with. Nothing says how they turn, so those limbs get none of ours. */
+  get ownTwists(): readonly string[] { return this.lookForHelpers().twists }
+  private lookForHelpers(): NonNullable<Editor['openHelpers']> {
+    if (this.openHelpers?.model === this.model) return this.openHelpers
+    const { rig, bodily, model } = this
+    this.openHelpers = { model, list: bodily ? findHelpers(rig) : [], twists: bodily ? [...new Set(ownTwists(rig).values())] : [] }
+    // Looking for them puts the character in its resting pose.
+    this.refresh()
+    return this.openHelpers
+  }
+  /**
+   * Adds bones that turn a part of the way with the next one, and lets them share the skin: joints then keep their thickness
+   * when they bend or twist. They move by themselves in every animation. Starts from what the file says, like `fixWeights`.
+   */
+  async addHelpers({ part = 'all', ...o }: Omit<WeightOptions, 'onto' | 'part'> & { readonly part?: HelperPart } = {}): Promise<WeightReport> {
+    await this.withBody((body) => {
+      const before = this.doc
+      const more = findHelpers(this.rig, part)
+      try {
+        // The new bones have to be there before any skin can hang on them.
+        if (more.length) { this.doc = { ...before, helpers: [...before.helpers, ...more] }; this.grow() }
+        const { doc } = this
+        const made = autoWeights(this.rig, body, { ...o, part, onto: doc.skin })
+        this.doc = before
+        this.commit({ ...doc, skin: new Map([...doc.skin, ...made]) }, more.length ? 'Add helper bones' : 'Fix weights')
+      } catch (e) {
+        this.doc = before
+        this.grow()
+        throw e
+      }
+    })
+    return this.checkWeights()
+  }
+  /** Puts the helper bones of the document on the model, and takes off those it no longer has. */
+  private grow(): void {
+    const { helpers } = this.doc
+    if (helpers === this.grown.helpers) return
+    this.grown.take?.()
+    const made = helpers.length ? withHelpers(this.bare.rig, helpers) : undefined
+    this.grown = { helpers, ...(made ? { take: made.take } : {}) }
+    this.model = made ? { ...this.bare, rig: made.rig } : this.bare
+    if (this.selected >= this.rig.nodes.length) this.selected = -1
+  }
   /** Adds an animation that bends every big joint, to see how the skin behaves. */
   async addWeightTest(): Promise<WeightTest> {
     const made = await this.withBody((body) => weightTest(this.rig, body))
@@ -1157,6 +1223,24 @@ export class Editor {
       this.held.set(prop.id, { prop, object })
     }
   }
+  /** The model's own file with the helper bones added to it. */
+  private withBones(file: ArrayBuffer, nodeOf: NonNullable<LoadedModel['nodeOf']>): { file: ArrayBuffer; nodeOf: NonNullable<LoadedModel['nodeOf']> } {
+    const { rig } = this
+    const from = this.bare.rig.nodes.length
+    const own = rig.nodes.slice(from)
+    if (!own.length) return { file, nodeOf }
+    const made = injectBones(file, own.map((n, k) => {
+      const parent = nodeOf(n.object.parent!)
+      if (parent === undefined) throw new Error(`The part that ${n.label} hangs from is not in the file.`)
+      return { name: n.label, parent, place: n.rest.p.toArray(), turn: n.rest.q.toArray(), size: n.rest.s.toArray(), extras: helperNotes(rig, from + k) }
+    }), rig.meshes.flatMap((m) => {
+      const node = nodeOf(m)
+      const bones = m.skeleton.bones.flatMap((b) => { const i = rig.byObject.get(b) ?? -1; return i >= from ? [i - from] : [] })
+      return node === undefined ? [] : [{ node, bones, inverses: Float32Array.from(m.skeleton.boneInverses.flatMap((x) => x.elements)) }]
+    }))
+    const at = new Map(own.map((n, k) => [n.object, made.first + k]))
+    return { file: made.file, nodeOf: (o) => at.get(o) ?? nodeOf(o) }
+  }
   /** The model's own file with the props added to it. */
   private async withProps(file: ArrayBuffer, nodeOf: NonNullable<LoadedModel['nodeOf']>): Promise<{ file: ArrayBuffer; nodes: ReadonlyMap<Object3D, number> }> {
     const nodes = new Map<Object3D, number>()
@@ -1248,7 +1332,9 @@ export class Editor {
     this.swung = undefined
     this.shown = { motion: undefined, f: 0 }
     this.propFiles = files
-    this.model = model
+    this.grown.take?.()
+    this.grown = { helpers: NO_HELPERS }
+    this.model = this.bare = model
     const clips = state?.clips ?? model.clips.filter((c) => c.duration > 0).map((c) => {
       const clip = importClip(model.rig, c)
       // An animation that swings by itself says so in a file we wrote.
@@ -1266,8 +1352,12 @@ export class Editor {
       springs: state?.springs?.filter((s) => model.rig.byKey.has(s.node)) ?? model.springs ?? [],
       natural: state?.natural ?? true,
       joints: state?.joints ?? {},
-      skin: new Map([...(state?.skin ?? [])].filter(([k, w]) => fits(model.rig.meshes[k], w))),
+      helpers: state?.helpers?.length ? state.helpers.filter((h) => model.rig.byKey.has(h.follows)) : NO_HELPERS,
+      skin: AS_MADE,
     }
+    // Weights may hang on the helper bones, so those come first.
+    this.grow()
+    this.doc = { ...this.doc, skin: new Map([...(state?.skin ?? [])].filter(([k, w]) => fits(model.rig.meshes[k], w))) }
     this.worn = AS_MADE
     this.view.oldWeights = false
     this.past = []
@@ -1281,7 +1371,7 @@ export class Editor {
     this.dirty = false
     this.emit('model')
   }
-  snapshot(): ProjectState { return { clips: this.doc.clips, active: this.doc.active, ik: [...this.doc.ik], customTips: this.doc.customTips, props: this.doc.props, springs: this.doc.springs, natural: this.doc.natural, joints: this.doc.joints, skin: this.doc.skin } }
+  snapshot(): ProjectState { return { clips: this.doc.clips, active: this.doc.active, ik: [...this.doc.ik], customTips: this.doc.customTips, props: this.doc.props, springs: this.doc.springs, natural: this.doc.natural, joints: this.doc.joints, ...(this.helpers.length ? { helpers: this.helpers } : {}), skin: this.doc.skin } }
   get files(): PropFiles { return this.propFiles }
   saveProject(): Uint8Array { return packProject(this.snapshot(), this.model.file, this.propFiles) }
   markSaved(): void { this.dirty = false; this.emit('saved') }
@@ -1324,8 +1414,9 @@ export class Editor {
       }
       if (model.nodeOf && model.file.data) {
         const weights = [...this.doc.skin].flatMap(([k, w]) => { const at = model.partOf?.(rig.meshes[k]!); return at ? [{ ...at, ...w }] : [] })
-        const { file, nodes } = await this.withProps(injectWeights(model.file.data, weights), model.nodeOf)
-        const data = injectAnimations(file, clips.map((c, k) => ({ ...bakeForFile(rig, c, limbs, (o) => nodes.get(o) ?? model.nodeOf!(o), movers, extra), ...(rests[k]!.length ? { extras: { nekoSpringsOff: rests[k] } } : {}) })), new Map([...notes].flatMap(([i, x]) => { const node = model.nodeOf!(rig.nodes[i]!.object); return node === undefined ? [] : [[node, x] as const] })))
+        const bones = this.withBones(model.file.data, model.nodeOf)
+        const { file, nodes } = await this.withProps(injectWeights(bones.file, weights), bones.nodeOf)
+        const data = injectAnimations(file, clips.map((c, k) => ({ ...bakeForFile(rig, c, limbs, (o) => nodes.get(o) ?? bones.nodeOf(o), movers, extra), ...(rests[k]!.length ? { extras: { nekoSpringsOff: rests[k] } } : {}) })), new Map([...notes].flatMap(([i, x]) => { const node = model.nodeOf!(rig.nodes[i]!.object); return node === undefined ? [] : [[node, x] as const] })))
         return { data, ext: model.file.name.toLowerCase().endsWith('.vrm') ? 'vrm' : 'glb', lossless: true, skippedPictures: 0 }
       }
       const animations = clips.map((c) => bakeForThree(rig, c, limbs, movers, extra)).filter((c) => c.tracks.length)

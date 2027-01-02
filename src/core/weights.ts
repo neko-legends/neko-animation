@@ -1,6 +1,6 @@
-import { Vector3, type Matrix4 } from 'three'
+import { Vector3 } from 'three'
 import { nowhere, Surface } from './nearest'
-import { findStand, fitBody, withHalves, type Body, type Stance, type Stand } from './reference'
+import { findStand, fitBody, withTwins, type Body, type Stance, type Stand } from './reference'
 import type { Rig } from './rig'
 import { fileWeights, makeNet, readSkin, Rooms, type MeshWeights, type Net, type Skin, type SkinWeights } from './skin'
 
@@ -25,6 +25,8 @@ const limbOf = (slot: string): number => LIMBS.findIndex((l) => l.test(slot))
 const NEAR = 6
 /** How far past its edge a hard piece still holds the cloth, in centimetres. */
 const HOLD = 6
+/** Helper bones hold what lies up to so many centimetres from the body, and nothing that hangs farther away than the second. */
+const [LIES, HANGS] = [4, 9]
 const LEGS = /upperLeg|lowerLeg|foot|toes/
 const ARMS = /shoulder|upperArm|lowerArm|hand/
 const smooth = (from: number, to: number, x: number): number => { const t = Math.max(0, Math.min(1, (x - from) / (to - from))); return t * t * (3 - 2 * t) }
@@ -152,7 +154,7 @@ function bodyRows(body: Body, stand: Stand, column: ReadonlyMap<number, number>,
   const go = stand.go.map((share) => share.map(([n, w]) => [column.get(n)!, w] as const))
   for (const [stance, part] of [['T', 1 - stand.hang], ['A', stand.hang]] as const) {
     if (part <= 0) continue
-    const w = body.weights[`${stance}${stand.halves ? 'half' : 'plain'}`]
+    const w = body.weights[`${stance}${stand.kind}`]
     for (let i = 0; i < body.count; i++) for (let k = 0; k < 4; k++) {
       const a = (part * w.amounts[i * 4 + k]!) / 255
       if (a) for (const [c, s] of go[w.joints[i * 4 + k]!]!) rows[i * wide + c]! += a * s
@@ -222,12 +224,12 @@ function fill(rows: Float32Array, wide: number, ours: Uint8Array): void {
 }
 
 /** The joint of the body that moves like each part of this character. */
-function likeBody(rig: Rig, stand: Stand, slots: number, nodes: readonly number[]): number[] {
+function likeBody(rig: Rig, stand: Stand, nodes: readonly number[]): number[] {
   return nodes.map((n) => {
     for (let i = n; i >= 0; i = rig.nodes[i]!.parent) {
       let best = -1
       let most = 0
-      stand.go.forEach((share, j) => { if (j >= slots && !stand.halves) return; for (const [m, w] of share) if (m === i && w > most) { most = w; best = j } })
+      stand.go.forEach((share, j) => { for (const [m, w] of share) if (m === i && w > most) { most = w; best = j } })
       if (best >= 0) return best
     }
     return 0
@@ -238,6 +240,8 @@ const MOST = 4
 const LEAST = 0.004
 /** How far the joints of a body usually turn, in degrees. */
 const TURNS: readonly (readonly [RegExp, number])[] = [[/lowerLeg|lowerArm/, 110], [/upperLeg|upperArm/, 80], [/hand|toes/, 45], [/foot/, 35], [/hips|neck|head/, 30], [/spine|shoulder/, 20]]
+/** How far those turn about the bone itself for which there are helpers. */
+const TWISTS: readonly (readonly [RegExp, number])[] = [[/hand/, 80], [/upperArm/, 60], [/upperLeg/, 40]]
 /**
  * Every corner of a model can only hang on four joints. Of those a point has, this finds the four, and how much of each, that
  * bring it closest to where all of them together would when every joint turns on its own. If the smallest were cut off
@@ -270,15 +274,19 @@ function fourJoints(body: Body, rig: Rig, skin: Skin, stand: Stand, { nodes }: T
   // What a turn of each joint does to a point that hangs on a column: it goes sideways and it comes nearer, both the more the farther away it is.
   const turning = new Map<number, number>()
   body.slots.forEach((slot, j) => { const main = stand.go[j]!.reduce((a, b) => (b[1] > a[1] ? b : a))[0]; if (!turning.has(main)) turning.set(main, ((TURNS.find(([t]) => t.test(slot))?.[1] ?? 20) * Math.PI) / 180) })
-  const joints = [...turning.keys()]
+  const joints = [...turning].map(([n, angle]) => ({ n, angle, at: skin.at.get(n) ?? rig.nodes[n]!.restWorldP, along: undefined as Vector3 | undefined }))
+  if (stand.kind === 'full') for (const t of stand.twins) {
+    const n = stand.go[t.low]![0]![0]
+    const angle = TWISTS.find(([x]) => x.test(body.slots[t.low]!))?.[1]
+    if (t.swing !== t.turn && angle && !joints.some((j) => j.n === n && j.along)) joints.push({ n, angle: (angle * Math.PI) / 180, at: stand.at[t.from]!, along: stand.at[t.to]!.clone().sub(stand.at[t.from]!).normalize() })
+  }
   const J = joints.length
-  const place = joints.map((n) => skin.at.get(n) ?? rig.nodes[n]!.restWorldP)
   const does = nodes.map((n) => {
     const out = new Float64Array(J * 2)
-    const add = (i: number, share: number): void => { const k = joints.indexOf(i); if (k >= 0) { out[k * 2] = Math.sin(share * turning.get(i)!); out[k * 2 + 1] = 1 - Math.cos(share * turning.get(i)!) } }
-    const half = rig.nodes[n]!.follows
-    if (half) add(half.node, half.share)
-    for (let i = half ? rig.nodes[n]!.parent : n; i >= 0; i = rig.nodes[i]!.parent) add(i, 1)
+    const add = (i: number, swing: number, turn: number): void => joints.forEach((j, k) => { if (j.n === i) { const a = (j.along ? turn : swing) * j.angle; out[k * 2] = Math.sin(a); out[k * 2 + 1] = 1 - Math.cos(a) } })
+    const own = rig.nodes[n]!.follows
+    if (own) add(own.node, own.swing, own.turn)
+    for (let i = own ? rig.nodes[n]!.parent : n; i >= 0; i = rig.nodes[i]!.parent) add(i, 1, 1)
     return out
   })
   const rest = 1e-6 * stand.size ** 2
@@ -305,7 +313,10 @@ function fourJoints(body: Body, rig: Rig, skin: Skin, stand: Stand, { nodes }: T
     has = has.sort((a, b) => rows[row + b]! - rows[row + a]!).slice(0, 8)
     const n = has.length
     const want = has.map((c) => rows[row + c]! / all)
-    place.forEach((j, k) => { far[k * 2] = far[k * 2 + 1] = (x - j.x) ** 2 + (y - j.y) ** 2 + (z - j.z) ** 2 })
+    joints.forEach(({ at: j, along }, k) => {
+      const [dx, dy, dz] = [x - j.x, y - j.y, z - j.z]
+      far[k * 2] = far[k * 2 + 1] = dx * dx + dy * dy + dz * dz - (along ? (dx * along.x + dy * along.y + dz * along.z) ** 2 : 0)
+    })
     middle.fill(0)
     has.forEach((c, k) => { for (let d = 0; d < J * 2; d++) middle[d]! += want[k]! * does[c]![d]! })
     for (let a = 0; a < n; a++) for (let b = 0; b <= a; b++) { const [A, B] = [does[has[a]!]!, does[has[b]!]!]; let v = 0; for (let d = 0; d < J * 2; d++) v += far[d]! * (A[d]! - middle[d]!) * (B[d]! - middle[d]!); G[a * 8 + b] = G[b * 8 + a] = v }
@@ -378,6 +389,13 @@ function layered(skin: Skin, near: number, pull: Float64Array, free: Uint8Array,
   return makeNet(skin.area.length, pairs)
 }
 
+/** These joints, and every helper that copies one of them: it belongs to the body too. */
+function withFollowers(rig: Rig, nodes: readonly number[]): number[] {
+  const own = new Set(nodes)
+  rig.nodes.forEach((n, i) => { if (n.follows && own.has(n.follows.node)) own.add(i) })
+  return [...own]
+}
+
 /** The skin of a character, and where a body stands in it. */
 function measure(rig: Rig, body: Body, meshes?: readonly number[]): { skin: Skin; stand: Stand } {
   const skin = readSkin(rig, meshes)
@@ -389,7 +407,7 @@ function measure(rig: Rig, body: Body, meshes?: readonly number[]): { skin: Skin
 /** Works out new weights for a character from the body, by the shape of its clothes and the place of its joints. Leaves the rig in its resting pose. */
 export function autoWeights(rig: Rig, body: Body, o: WeightOptions = {}): SkinWeights {
   const { skin, stand } = measure(rig, body, o.meshes)
-  const known = [...new Set(stand.go.flat().map(([n]) => n))]
+  const known = withFollowers(rig, stand.go.flat().map(([n]) => n))
   const table = readTable(rig, skin, known)
   const { nodes, column, rows: old } = table
   const wide = nodes.length
@@ -398,6 +416,8 @@ export function autoWeights(rig: Rig, body: Body, o: WeightOptions = {}): SkinWe
   const fitted = fitBody(body, rig, skin, stand)
   const surface = new Surface(fitted, body.faces)
   const learned = bodyRows(body, stand, column, wide)
+  // Helper bones keep what lies on a limb thick. Cloth that hangs away from it, like a skirt, goes with the bones alone.
+  const hanging = stand.kind === 'full' ? bodyRows(body, { ...stand, kind: 'plain' }, column, wide) : learned
   const ours = new Uint8Array(wide)
   for (const n of known) ours[column.get(n)!] = 1
 
@@ -439,6 +459,7 @@ export function autoWeights(rig: Rig, body: Body, o: WeightOptions = {}): SkinWe
   }
   const leg = new Uint8Array(wide)
   body.slots.forEach((slot, j) => { if (LEGS.test(slot)) for (const [n] of stand.go[j]!) leg[column.get(n)!] = 1 })
+  ownTwins(body, stand, (slot, share) => { if (LEGS.test(slot)) for (const [n] of share) leg[column.get(n)!] = 1 })
   const [place, close] = [nowhere(), nowhere()]
   for (let i = 0; i < count; i++) {
     if (!free[i]) continue
@@ -451,7 +472,9 @@ export function autoWeights(rig: Rig, body: Body, o: WeightOptions = {}): SkinWe
     let others = 0
     for (let c = 0; c < wide; c++) if (!ours[c]) others += old[i * wide + c]!
     const corners = [0, 1, 2].map((k) => on.faces[place.face * 3 + k]!) as [number, number, number]
-    for (let c = 0; c < wide; c++) if (ours[c]) rows[i * wide + c] = (1 - others) * (place.a * learned[corners[0] * wide + c]! + place.b * learned[corners[1] * wide + c]! + place.c * learned[corners[2] * wide + c]!)
+    const loose = learned === hanging ? 0 : smooth(LIES * cm, HANGS * cm, place.distance)
+    const says = (from: Float32Array, c: number): number => place.a * from[corners[0] * wide + c]! + place.b * from[corners[1] * wide + c]! + place.c * from[corners[2] * wide + c]!
+    for (let c = 0; c < wide; c++) if (ours[c]) rows[i * wide + c] = (1 - others) * (loose ? (1 - loose) * says(learned, c) + loose * says(hanging, c) : says(learned, c))
     if (skirt[skin.piece[i]!]) {
       // A body does not say how a skirt or a long sweater hangs round both legs. There it keeps what it has.
       let legs = 0
@@ -559,8 +582,12 @@ function limbColumns(body: Body, stand: Stand, nodes: readonly number[]): Int8Ar
   const limb = new Int8Array(nodes.length).fill(-1)
   const mark = (share: Stand['go'][number], k: number): void => { if (k >= 0) for (const [n] of share) { const c = nodes.indexOf(n); if (c >= 0) limb[c] = k } }
   body.slots.forEach((slot, j) => mark(stand.go[j]!, limbOf(slot)))
-  if (stand.halves) body.halves.forEach(([, low], h) => mark(stand.go[body.slots.length + h]!, limbOf(body.slots[low]!)))
+  ownTwins(body, stand, (slot, share) => mark(share, limbOf(slot)))
   return limb
+}
+/** The helpers this character has, with the joint of the body each copies. One it lacks stands for joints that count by themselves. */
+function ownTwins(body: Body, stand: Stand, fn: (slot: string, share: Stand['go'][number]) => void): void {
+  stand.twins.forEach(({ low }, h) => { const share = stand.go[body.slots.length + h]!; if (!stand.go.slice(0, body.slots.length).some((s) => s.some(([n]) => share.some(([m]) => m === n)))) fn(body.slots[low]!, share) })
 }
 /** What a piece may not use goes to the others it has there, or to the next bone up. */
 function stayHome(rig: Rig, skin: Skin, { nodes, column }: Table, rows: Float32Array, may: readonly { readonly columns: Uint8Array }[]): void {
@@ -618,8 +645,8 @@ function onlyPart(body: Body, stand: Stand, nodes: readonly number[], old: Float
   const inPart = (slot: string): boolean => (part === 'legs' ? LEGS.test(slot) : part === 'arms' ? ARMS.test(slot) : /spine|neck/.test(slot))
   const wanted = new Set<number>()
   body.slots.forEach((s, k) => { if (inPart(s)) for (const [n] of stand.go[k]!) wanted.add(n) })
-  // Without helpers of its own, half of a hip is shared by the hips and the leg, and the hips are not part of the legs.
-  if (stand.halves) body.halves.forEach(([, low], h) => { if (inPart(body.slots[low]!)) for (const [n] of stand.go[body.slots.length + h]!) wanted.add(n) })
+  // Without a helper of its own, half of a hip is shared by the hips and the leg, and the hips are not part of the legs.
+  ownTwins(body, stand, (slot, share) => { if (inPart(slot)) for (const [n] of share) wanted.add(n) })
   const mine = nodes.map((n) => wanted.has(n))
   const changed = new Uint8Array(rows.length / wide)
   for (let i = 0; i < rows.length; i += wide) {
@@ -676,7 +703,8 @@ export function checkWeights(rig: Rig, body: Body, all: readonly (SkinWeights | 
   const { skin, stand } = measure(rig, body, o.meshes)
   const stance: Stance = stand.hang > 0.5 ? 'A' : 'T'
   const fitted = fitBody(body, rig, skin, stand)
-  const back = stance === 'A' ? body.toA.map((m) => m.clone().invert()) : undefined
+  // A character that stands with its arms down was bound that way, so there every turn starts.
+  const start = stance === 'A' ? body.toA.map((m) => m.clone().invert()) : undefined
   const rest = body.shape[stance]
   const look = new Surface(fitted, body.faces)
   const skirt = skirts(body, rig, skin, stand, look)
@@ -684,8 +712,7 @@ export function checkWeights(rig: Rig, body: Body, all: readonly (SkinWeights | 
   const normals = new Float64Array(fitted.length)
   for (let f = 0; f < body.faces.length; f += 3) for (let k = 0; k < 3; k++) for (let c = 0; c < 3; c++) normals[body.faces[f + k]! * 3 + c]! += look.normals[f + c]!
   for (let i = 0; i < normals.length; i += 3) { const l = Math.hypot(normals[i]!, normals[i + 1]!, normals[i + 2]!) || 1; for (let c = 0; c < 3; c++) normals[i + c]! /= l }
-  const slots = body.slots.length
-  const known = new Set(stand.go.flat().map(([n]) => n))
+  const known = new Set(withFollowers(rig, stand.go.flat().map(([n]) => n)))
   return all.map((given) => {
     const table = readTable(rig, skin, [], given)
     const { nodes, rows } = table
@@ -696,9 +723,9 @@ export function checkWeights(rig: Rig, body: Body, all: readonly (SkinWeights | 
     // A puppet made of hard pieces alone is measured as it is.
     const shown: ArrayLike<number> = soft.length ? soft : skin.faces
     const surface = new Surface(skin.points, shown)
-    const like = likeBody(rig, stand, slots, nodes)
-    const mix = new Float32Array(body.count * (slots + body.halves.length))
-    const broad = slots + body.halves.length
+    const like = likeBody(rig, stand, nodes)
+    const broad = stand.go.length
+    const mix = new Float32Array(body.count * broad)
     const seen = new Uint8Array(body.count)
     const near = nowhere()
     const cm = stand.size / 100
@@ -713,7 +740,7 @@ export function checkWeights(rig: Rig, body: Body, all: readonly (SkinWeights | 
       for (const [k, w] of [[0, near.a], [1, near.b], [2, near.c]] as const) { const p = shown[near.face * 3 + k]!; for (let c = 0; c < wide; c++) { const x = w * rows[p * wide + c]!; if (x) mix[i * broad + like[c]!]! += x } }
     }
     return body.real.map((pose): WeightReading => {
-      const moved = withHalves(pose.moved, body.halves, body.joints.T).map((m, j) => (back ? m.clone().multiply(backOf(back, body, j)) : m))
+      const moved = withTwins(start ? pose.moved.map((m, j) => m.clone().multiply(start[j]!)) : pose.moved, stand.twins, body.joints[stance])
       const w = body.weights[`${stance}plain`]
       const wrong: number[] = []
       for (let i = 0; i < body.count; i++) {
@@ -733,14 +760,12 @@ export function checkWeights(rig: Rig, body: Body, all: readonly (SkinWeights | 
     })
   })
 }
-const backOf = (back: readonly Matrix4[], body: Body, j: number): Matrix4 => (j < body.slots.length ? back[j]! : withHalves(back.map((m) => m.clone().invert()), body.halves, body.joints.T)[j]!.invert())
-
 /** Does a point of the body belong to what a pose is about? Hands and the head hardly change shape. */
 function counts(body: Body, w: { readonly joints: Uint8Array; readonly amounts: Uint8Array }, i: number, part: string): boolean {
   let all = 0
   for (let k = 0; k < 4; k++) {
     const slot = body.slots[w.joints[i * 4 + k]!] ?? ''
-    const on = part === 'legs' ? /hips|upperLeg|lowerLeg/.test(slot) : part === 'feet' ? /foot|toes/.test(slot) : part === 'arms' ? /shoulder|upperArm|lowerArm|spine3/.test(slot) : /hips|spine|neck/.test(slot)
+    const on = part === 'legs' ? /hips|upperLeg|lowerLeg/.test(slot) : part === 'feet' ? /foot|toes/.test(slot) : part === 'arms' ? /shoulder|upperArm|lowerArm|spine3/.test(slot) : part === 'forearms' ? /lowerArm/.test(slot) : /hips|spine|neck/.test(slot)
     if (on) all += w.amounts[i * 4 + k]!
   }
   return all > 128

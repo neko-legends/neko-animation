@@ -1,7 +1,7 @@
 // Adds animations to a model file without touching anything else in it. Materials, textures, VRM
 // data and extensions we do not know about all come out byte for byte as they went in.
 
-interface GltfNode { matrix?: number[]; translation?: number[]; rotation?: number[]; scale?: number[]; mesh?: number; extras?: Record<string, unknown> }
+interface GltfNode { name?: string; children?: number[]; matrix?: number[]; translation?: number[]; rotation?: number[]; scale?: number[]; mesh?: number; skin?: number; extras?: Record<string, unknown> }
 export interface GltfJson {
   asset: { version: string; generator?: string }
   nodes?: GltfNode[]
@@ -101,7 +101,7 @@ export function injectAnimations(file: ArrayBuffer, animations: readonly BakedAn
   return writeGlb(next, all)
 }
 
-const WIDE = { SCALAR: 1, VEC3: 3, VEC4: 4 } as const
+const WIDE = { SCALAR: 1, VEC3: 3, VEC4: 4, MAT4: 16 } as const
 /** Puts more data behind what a file already holds. */
 function behind(json: GltfJson, bin: Uint8Array) {
   const views = [...(json.bufferViews ?? [])]
@@ -134,6 +134,40 @@ function behind(json: GltfJson, bin: Uint8Array) {
       return { lists: { buffers: [{ ...(json.buffers?.[0] ?? {}), byteLength: size }, ...(json.buffers ?? []).slice(1)], bufferViews: views, accessors }, all }
     },
   }
+}
+
+/** A bone that a file does not have yet. `parent` is a node of the file. */
+export interface NewBone { readonly name: string; readonly parent: number; readonly place: readonly number[]; readonly turn: readonly number[]; readonly size: readonly number[]; readonly extras: object }
+/** The skin of a node gets new joints behind its own: which of the new bones, and the bind matrices of all its joints. */
+export interface MoreJoints { readonly node: number; readonly bones: readonly number[]; readonly inverses: Float32Array }
+
+/** A file with more bones in it. They come behind all other nodes, in the order they are given, and nothing else gets another number. */
+export function injectBones(file: ArrayBuffer, bones: readonly NewBone[], skins: readonly MoreJoints[]): { readonly file: ArrayBuffer; readonly first: number } {
+  const { json, bin } = readGlb(file)
+  const nodes = (json.nodes ?? []).map((n) => ({ ...n }))
+  const first = nodes.length
+  if (!bones.length) return { file, first }
+  bones.forEach((b, k) => {
+    const up = nodes[b.parent]
+    if (!up) throw new Error(`The file has no node ${b.parent}`)
+    up.children = [...(up.children ?? []), first + k]
+    const plain = b.size.every((x) => Math.abs(x - 1) < 1e-6)
+    nodes.push({ name: b.name, translation: [...b.place], rotation: [...b.turn], ...(plain ? {} : { scale: [...b.size] }), extras: b.extras as Record<string, unknown> })
+  })
+  const all = [...((json as { skins?: { joints: number[]; inverseBindMatrices?: number }[] }).skins ?? [])]
+  const end = behind(json, bin)
+  const done = new Set<number>()
+  for (const s of skins) {
+    const at = nodes[s.node]?.skin
+    // Several meshes can share one skin.
+    if (at === undefined || !s.bones.length || done.has(at)) continue
+    done.add(at)
+    const joints = [...all[at]!.joints, ...s.bones.map((k) => first + k)]
+    if (joints.length * 16 !== s.inverses.length) throw new Error('The helper bones do not fit the skeleton in this file.')
+    all[at] = { ...all[at]!, joints, inverseBindMatrices: end.add(s.inverses, 'MAT4') }
+  }
+  const { lists, all: data } = end.done()
+  return { file: writeGlb({ ...json, nodes, ...lists, skins: all } as GltfJson, data), first }
 }
 
 /** New weights for one part of a mesh: which joints of its skin move each corner, and how much. Four of each. */

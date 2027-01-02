@@ -143,7 +143,7 @@ describe('weights from a real body', () => {
   it('the test moves keep the toes in place and the body on the floor', async () => {
     const ed = await open()
     const { clip, poses } = await ed.addWeightTest()
-    expect(poses.length).toBe(13)
+    expect(poses.length).toBe(15)
     expect(ed.clip.id).toBe(clip.id)
     const toes = (['left:toes', 'right:toes'] as const).map((s) => ed.rig.nodes[ed.rig.human.get(s)!]!.object)
     const middle = (f: number): Vector3 => { ed.pose(f); return worldPos(toes[0]!).add(worldPos(toes[1]!)).multiplyScalar(0.5) }

@@ -86,6 +86,30 @@ export class Rooms {
   }
 }
 
+/**
+ * How the parts stood when the skin was bound to them, moved to where the character stands now. For a file that shows the
+ * character in the middle of a move this is not its resting pose. `into` takes each mesh there from its own space.
+ */
+export function bindings(rig: Rig, meshes: readonly SkinnedMesh[]): Pick<Skin, 'at' | 'carry'> & { readonly into: readonly Matrix4[] } {
+  const at = new Map<number, Vector3>()
+  const carry = new Map<number, Matrix4>()
+  const hips = rig.human.get('center:hips')
+  const into = meshes.map(({ skeleton: { bones, boneInverses } }) => {
+    if (!bones.length) return new Matrix4()
+    const lead = Math.max(0, hips === undefined ? 0 : bones.findIndex((b) => rig.byObject.get(b) === hips))
+    const to = bones[lead]!.matrixWorld.clone().multiply(boneInverses[lead]!)
+    const back = to.clone().invert()
+    bones.forEach((b, k) => {
+      const i = rig.byObject.get(b)
+      if (i === undefined || at.has(i)) return
+      at.set(i, new Vector3().setFromMatrixPosition(to.clone().multiply(boneInverses[k]!.clone().invert())))
+      carry.set(i, boneInverses[k]!.clone().multiply(back))
+    })
+    return to
+  })
+  return { at, carry, into }
+}
+
 /** Reads the skin of the chosen meshes, or of all. Leaves the rig in its resting pose. */
 export function readSkin(rig: Rig, only?: readonly number[]): Skin {
   resetPose(rig)
@@ -99,27 +123,15 @@ export function readSkin(rig: Rig, only?: readonly number[]): Skin {
     meshes.push({ mesh, index, start: corners, count })
     corners += count
   })
-  const at = new Map<number, Vector3>()
-  const carry = new Map<number, Matrix4>()
+  // The pose it was bound in. Weights do not matter there.
+  const { at, carry, into } = bindings(rig, meshes.map((m) => m.mesh))
   const all = new Float64Array(corners * 3)
   const v = new Vector3()
-  for (const { mesh, start, count } of meshes) {
-    const { bones, boneInverses } = mesh.skeleton
-    // The pose it was bound in, moved to where the character stands. Weights do not matter there.
-    const hips = rig.human.get('center:hips')
-    const lead = Math.max(0, hips === undefined ? 0 : bones.findIndex((b) => rig.byObject.get(b) === hips))
-    const into = bones[lead]!.matrixWorld.clone().multiply(boneInverses[lead]!)
-    const back = into.clone().invert()
-    bones.forEach((b, k) => {
-      const i = rig.byObject.get(b)
-      if (i === undefined || at.has(i)) return
-      at.set(i, new Vector3().setFromMatrixPosition(into.clone().multiply(boneInverses[k]!.clone().invert())))
-      carry.set(i, boneInverses[k]!.clone().multiply(back))
-    })
-    const place = into.clone().multiply(mesh.bindMatrix)
+  meshes.forEach(({ mesh, start, count }, k) => {
+    const place = into[k]!.clone().multiply(mesh.bindMatrix)
     const position = mesh.geometry.getAttribute('position')
     for (let i = 0; i < count; i++) v.fromBufferAttribute(position, i).applyMatrix4(place).toArray(all, (start + i) * 3)
-  }
+  })
 
   // One point for all corners at the same place.
   const fine = rig.height * 2e-5

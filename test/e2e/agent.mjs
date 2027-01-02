@@ -262,7 +262,7 @@ await check('works out the skin weights of the ninja, shows them, and keeps them
   const before = await a.use('weights', { action: 'check' })
   assert.equal(before.weights, 'as in the file', before.error)
   const t = await a.use('weights', { action: 'test' })
-  assert.equal(Object.keys(t.poses).length, 13, t.error)
+  assert.equal(Object.keys(t.poses).length, 15, t.error)
   const frames = [t.poses['Deep squat']]
   const old = await a.use('picture', { frames, from: ['back'], size: 300, close: 'hips' })
   const r = await a.use('weights', { action: 'fix' })
@@ -290,6 +290,43 @@ await check('works out the skin weights of the ninja, shows them, and keeps them
     assert.ok(Math.abs(legs - r.averageMillimetresOff.legs.now) < 0.2, `${file}: ${JSON.stringify(own)}`)
   }
   await a.use('open', { discard: true })
+})
+await check('adds helper bones, says what each does, and keeps them in every file', async () => {
+  await a.use('open', { character: 'ninja', discard: true })
+  const before = await a.use('status')
+  assert.deepEqual(await a.use('helper_bones', { action: 'list' }), { helperBones: [], canAdd: 14, image: undefined })
+  const t = await a.use('weights', { action: 'test' })
+  const frames = [t.poses['Hands turned 120°']]
+  const old = await a.use('picture', { frames, from: ['front'], size: 300, close: 'left lower arm' })
+  const r = await a.use('helper_bones', { action: 'add' })
+  assert.equal(r.added?.length, 14, r.error)
+  assert.equal(r.added.find((b) => b.bone === 'mixamorig:LeftLeg_helper').does, 'It goes half of the way with mixamorig:LeftLeg.')
+  assert.ok(r.averageMillimetresOff.forearms.now < 0.5 * r.averageMillimetresOff.forearms.file, JSON.stringify(r))
+  const s = await a.use('status')
+  assert.deepEqual([s.helperBones, s.bones, s.animations.slice(0, 3)], [14, before.bones + 14, before.animations.slice(0, 3)])
+  assert.notEqual((await a.use('picture', { frames, from: ['front'], size: 300, close: 'left lower arm' })).image.data, old.image.data)
+  assert.match((await a.use('bones', { find: 'LeftLeg_helper' }))[0].helper, /half of the way/)
+  // They move by themselves, so there is nothing to turn or key.
+  for (const [name, args] of [['turn', { bones: { LeftLeg_helper: { pitch: 20 } } }], ['move', { bone: 'LeftLeg_helper', by: [0, 0.1, 0] }], ['spring', { action: 'add', bone: 'LeftLeg_helper' }], ['ik_limb', { bone: 'LeftLeg_helper' }], ['size', { bone: 'LeftLeg_helper', to: 2 }]]) assert.match((await a.use(name, args)).error ?? 'no error', /helper bone and moves by itself.*Use mixamorig:LeftLeg instead/, name)
+  for (const [args, say] of [[{ action: 'add', even: 20 }, /0\.5 to 6/], [{ action: 'add', part: 'tail' }, /one of/], [{}, /action/]]) assert.match((await a.use('helper_bones', args)).error ?? 'no error', say)
+  assert.deepEqual((await a.use('helper_bones', { action: 'add' })).added, [])
+  await a.use('undo')
+  const files = ['helped.glb', 'helped.nekoanim', 'helped.fbx'].map((f) => path.join(tmp, f))
+  await a.use('export', { path: files[0] })
+  await a.use('save', { path: files[1] })
+  await a.use('export', { path: files[2], format: 'fbx' })
+  await a.use('weights', { action: 'file' })
+  assert.equal((await a.use('status')).helperBones, undefined)
+  for (const file of files) {
+    const open = await a.use('open', { path: file, discard: true })
+    // In a file for other programs her sword is one more part of her.
+    assert.equal(open.bones, before.bones + 14 + (file.endsWith('.nekoanim') ? 0 : before.props.length), open.error)
+    // An FBX has no place to say that a bone is a helper: there they are bones with keys.
+    assert.equal(open.helperBones, file.endsWith('.fbx') ? undefined : 14, file)
+    assert.equal((await a.use('helper_bones', { action: 'list' })).canAdd, 0, file)
+  }
+  await a.use('open', { discard: true })
+  assert.match((await a.use('helper_bones', { action: 'add' })).error, /hard: false/)
 })
 await check('opens the walker, and springs say what they do', async () => {
   const s = await a.use('open', { character: 'machine', discard: true })

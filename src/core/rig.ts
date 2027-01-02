@@ -2,6 +2,18 @@ import { Bone, Box3, Group, Quaternion, SkinnedMesh, Vector3, type AnimationClip
 import { FINGERS, readName, sideKey, type Finger, type NameInfo, type Part, type Side } from './names'
 import { worldPos, worldRot } from './ik'
 
+/** How a helper bone moves: it copies another bone that hangs from the same part, but goes only a part of the way. */
+export interface Follows {
+  readonly node: number
+  /** How much it takes of a bend, and how much of a twist. */
+  readonly swing: number
+  readonly turn: number
+  /** What a twist goes round, in the space of the part both hang from. Only needed where the two differ. */
+  readonly axis?: Vector3
+  /** How the other bone stands while this one is at rest, where the file shows the character in another pose. */
+  readonly from?: Quaternion
+}
+
 export interface RigNode {
   /** Unique name used in tracks and project files. */
   readonly key: string
@@ -13,8 +25,8 @@ export interface RigNode {
   readonly rest: { readonly p: Vector3; readonly q: Quaternion; readonly s: Vector3 }
   readonly restWorldQ: Quaternion
   readonly restWorldP: Vector3
-  /** A helper that goes a share of the way another part turns, like half of a knee. It gets no keys of its own. */
-  readonly follows?: { readonly node: number; readonly share: number }
+  /** It moves by itself, like the half of a knee. It gets no keys of its own. */
+  readonly follows?: Follows
 }
 
 export interface Limb {
@@ -186,14 +198,20 @@ export function buildRig(root: Object3D, clips: readonly AnimationClip[] = [], k
   }
 }
 
-/** Some files say which bones are helpers: `follows` is the part whose turn they share, and `share` how much of it. */
+/**
+ * Some files say which bones are helpers: `follows` is the bone they copy, `swing` and `turn` how much of its bend and of its
+ * twist about `axis`, and `from` how it stands while they are at rest. `share` alone is the same part of both.
+ */
 function findFollowers(nodes: RigNode[]): void {
   const bare = (s: string): string => s.slice(s.lastIndexOf(':') + 1)
+  const part = (x: unknown): x is number => typeof x === 'number' && x >= 0 && x <= 1
+  const list = (x: unknown, n: number): x is number[] => Array.isArray(x) && x.length === n && x.every(Number.isFinite) && Math.hypot(...(x as number[])) > 1e-6
   nodes.forEach((n, i) => {
-    const { follows, share } = n.object.userData as { follows?: unknown; share?: unknown }
-    if (typeof follows !== 'string' || typeof share !== 'number' || !(share > 0) || share > 1) return
-    const node = nodes.findIndex((m, k) => k !== i && m.parent === n.parent && (m.label === follows || bare(m.label) === bare(follows)))
-    if (node >= 0) nodes[i] = { ...n, follows: { node, share } }
+    const { follows, share, swing = share, turn = share, axis, from } = n.object.userData as Record<string, unknown>
+    if (typeof follows !== 'string' || !part(swing) || !part(turn) || swing + turn === 0 || (swing !== turn && !list(axis, 3))) return
+    const node = nodes.findIndex((m, k) => k !== i && m.parent === n.parent && (m.label === follows || m.object.name === follows || bare(m.label) === bare(follows)))
+    if (node < 0) return
+    nodes[i] = { ...n, follows: { node, swing, turn, ...(list(axis, 3) ? { axis: new Vector3().fromArray(axis).normalize() } : {}), ...(list(from, 4) ? { from: new Quaternion().fromArray(from).normalize() } : {}) } }
   })
 }
 

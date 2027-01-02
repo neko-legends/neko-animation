@@ -1,4 +1,5 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import type { Helper } from './helpers'
 import { checkJoint, type JointLimit } from './limits'
 import { BUILT_IN, type Prop } from './props'
 import type { MeshWeights, SkinWeights } from './skin'
@@ -19,6 +20,8 @@ export interface ProjectState {
   readonly natural: boolean
   /** What the person changed about joints, by the key of the bone. */
   readonly joints: Readonly<Record<string, JointLimit>>
+  /** Helper bones the model file does not have. The skin weights may use them, in this order, behind the joints of each skeleton. */
+  readonly helpers?: readonly Helper[]
   /** Skin weights that are not those of the model file, by the number of the mesh. */
   readonly skin?: SkinWeights
 }
@@ -107,6 +110,11 @@ export function checkState(raw: Record<string, unknown>): ProjectState {
     ...(Array.isArray(raw.springs) ? { springs: (raw.springs as unknown[]).flatMap((x) => checkSpring(x) ?? []) } : {}),
     natural: raw.natural !== false,
     joints: Object.fromEntries(Object.entries((raw.joints ?? {}) as Record<string, unknown>).flatMap(([key, j]) => { const good = checkJoint(j); return good ? [[key, good]] : [] })),
+    ...(Array.isArray(raw.helpers) && raw.helpers.length ? { helpers: (raw.helpers as Record<string, unknown>[]).flatMap((x): Helper[] => {
+      const part = (v: unknown): v is number => typeof v === 'number' && v >= 0 && v <= 1
+      if (!x || typeof x.name !== 'string' || typeof x.follows !== 'string' || !part(x.swing) || !part(x.turn) || !vec(x.at, 3) || !vec(x.from, 4) || (x.swing !== x.turn && !vec(x.axis, 3))) return []
+      return [{ name: x.name, follows: x.follows, swing: x.swing, turn: x.turn, ...(vec(x.axis, 3) ? { axis: x.axis as number[] } : {}), at: x.at as number[], from: x.from as number[] }]
+    }) } : {}),
     ...(raw.skin instanceof Map && raw.skin.size ? { skin: new Map([...(raw.skin as Map<unknown, unknown>)].flatMap(([mesh, w]) => (Number.isInteger(mesh) && goodWeights(w) ? [[mesh as number, w] as const] : []))) } : {}),
   }
 }

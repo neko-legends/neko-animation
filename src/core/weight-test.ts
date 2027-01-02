@@ -61,7 +61,7 @@ export function weightTest(rig: Rig, body: Body): WeightTest {
   const plan = body.real.map((p) => {
     const t = turns(p)
     // Where a pose is not about the arms, they hang down.
-    if (p.part !== 'arms') for (const n of arms) t.set(n, calm.get(n)!)
+    if (!/arms/.test(p.part)) for (const n of arms) t.set(n, calm.get(n)!)
     return { name: p.name, part: p.part, t }
   })
 

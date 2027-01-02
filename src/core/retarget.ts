@@ -117,7 +117,8 @@ export function retarget(from: Rig, source: AnimationClip, to: Rig, options: Ret
   const [bodyA, bodyB] = [new Set(from.human.values()), new Set(to.human.values())]
   const byName = new Map(from.nodes.flatMap((n, i) => (body && bodyA.has(i) ? [] : [[plain(n.label), i] as const])))
   const named = to.nodes.flatMap((n, i) => {
-    const k = body && bodyB.has(i) ? undefined : byName.get(plain(n.label))
+    // A helper copies another bone here too, so it needs no keys.
+    const k = (body && bodyB.has(i)) || n.follows ? undefined : byName.get(plain(n.label))
     return k !== undefined && (given.tracks[trackId(from.nodes[k]!.key, 'q')] || given.tracks[trackId(from.nodes[k]!.key, 'p')]) ? [{ i, k }] : []
   })
   const faces = to.morphs.filter((m) => given.tracks[trackId(m.name, 'w')])
