@@ -6,7 +6,9 @@ Animate any rigged 3D model in your browser or as a desktop app: a timeline, IK 
 
 ## New: bodies that bend right
 
-![The free ninja's turning hand, elbow and knee: from the file, and with helper bones](assets/helper-bones.jpg)
+Click the picture to [watch the video on X](https://x.com/softpoo/status/2139292477869928908).
+
+[![The free ninja's turning hand, elbow and knee: from the file, and with helper bones](assets/helper-bones.jpg)](https://x.com/softpoo/status/2139292477869928908)
 
 Squat in a game and the hips cave in. Turn a hand and the forearm gets thin, like a wrung towel. One click puts that right, and there are two buttons to choose from:
 
