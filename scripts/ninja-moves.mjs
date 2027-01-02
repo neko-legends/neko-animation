@@ -71,21 +71,45 @@ const moves = {
   Walk: { length: 32, loop: true, steps: () => gait({ length: 32, step: 0.3, height: 0.925, bob: 0.018, lift: 0.1, lean: 3, sway: 0.022, arm: 0.17, hand: 0.93 }) },
   Run: { length: 18, loop: true, steps: () => run(18) },
   Slash: { length: 50, loop: false, steps: () => {
-    const wind = { hips: [-0.02, 0.86, -0.1], turn: { yaw: -34 }, waist: { yaw: -10, pitch: -2 }, chest: { yaw: -14, pitch: -4 }, head: { yaw: 32 },
+    // 1. Coiled wind-up: deep load, blade raised high over right shoulder, left open tegatana guard centered in front.
+    const wind = {
+      hips: [-0.04, 0.78, -0.14], turn: { yaw: -42, pitch: 8 }, waist: { yaw: -12, pitch: 6 }, chest: { yaw: -16, pitch: 4 }, head: { yaw: 42, pitch: -8 },
       leftFoot: { at: [0.13, SOLE, 0.2], yaw: 6 }, rightFoot: { at: [-0.15, SOLE, -0.2], yaw: -32, bend: [-0.45, 0, 1] },
-      leftHand: { at: [0.16, 1.24, 0.42], point: [-0.1, 0.5, 0.9], palm: [-0.7, -0.6, 0.2] }, rightHand: { at: [-0.3, 1.52, -0.12], blade: [0.25, 0.62, -0.75], edge: [0.1, 0.75, 0.65], bend: [-1, 0.1, -0.2] } }
-    const cut = { hips: [0.02, 0.8, 0.2], turn: { yaw: 6 }, waist: { pitch: 10, yaw: 4 }, chest: { pitch: 8, yaw: 6 }, head: { yaw: -4 },
-      leftFoot: { at: [0.13, SOLE, 0.2], yaw: 6 }, rightFoot: { at: [-0.14, SOLE + 0.09, 0.42], yaw: -8, pitch: -6 },
-      leftHand: { at: [0.34, 1.12, 0.12], point: [0.5, -0.3, 0.7], palm: [-0.4, -0.9, 0] }, rightHand: { at: [-0.06, 1.3, 0.7], blade: [-0.03, 0.8, 0.6], edge: [0.48, -0.51, 0.71], bend: [-0.78, -0.59, 0.2] } }
-    const end = { hips: [0.02, 0.703, 0.4], turn: { yaw: 28 }, waist: { pitch: 16, yaw: 8 }, chest: { pitch: 12, yaw: 12 }, head: { pitch: -10, yaw: -30 },
-      leftFoot: READY.leftFoot, rightFoot: { at: [-0.12, SOLE, 0.78], yaw: -4 },
-      leftHand: { at: [0.42, 0.98, 0.02], point: [0.6, -0.5, -0.4], palm: [-0.3, -0.6, 0.5], bend: [0, -0.93, 0.37] }, rightHand: { at: [0.22, 0.86, 0.78], blade: [0.9, 0.12, 0.42], edge: [0.42, -0.3, -0.85], bend: [-0.7, -0.16, 0.69] } }
-    return [...pose(0, READY), ...pose(11, wind), ...pose(15, cut), ...pose(18, end), ...pose(28, change(end, { hips: [0.02, 0.695, 0.4] })),
-      ...pose(35, change(READY, { hips: [0, 0.83, 0.18], rightFoot: { at: [-0.16, SOLE + 0.08, 0.26], yaw: -20, pitch: 6 }, rightHand: { at: [-0.3, 0.98, 0.2], blade: [0.02, -0.21, 0.98], edge: [0, -1, -0.21], bend: [-0.8, 0, -0.6] } })), { do: 'pose', action: 'copy', frame: 0, to: [42, 50] },
-      // The stepping foot is off the floor before it goes anywhere.
-      ...[[12, 0.05, -0.16], [17, 0.035, 0.7], [29, 0.04, 0.75], [41, 0.03, -0.17]].map(([frame, y, z]) => ({ do: 'reach', frame, limb: 'right-foot', to: [-0.14, SOLE + y, z] })),
-      { do: 'tween', frame: 5, ease: 'out' }, { do: 'tween', frame: 13, ease: 'in' }, { do: 'tween', frame: 16, ease: 'out' }, { do: 'tween', frame: 22, ease: 'smooth' }]
-  }, pins: [['left-foot', 0], ['right-foot', 0, 11], ['right-foot', 18, 28], ['right-foot', 42]] },
+      leftHand: { at: [0.14, 1.12, 0.36], shape: 'Open', point: [-0.25, 0.45, 0.86], palm: [-0.85, -0.25, -0.45], bend: [0.35, -0.82, -0.45] },
+      rightHand: { at: [-0.32, 1.48, -0.16], blade: [0.24, 0.68, -0.69], edge: [0.14, 0.72, 0.68], bend: [-0.95, 0.15, -0.26] },
+    }
+    // 2. Explosive mid-cut: driving forward into the diagonal slash as the off-hand snaps back toward the hip.
+    const cut = {
+      hips: [0.02, 0.74, 0.24], turn: { yaw: 12, pitch: 12 }, waist: { pitch: 10, yaw: 8 }, chest: { pitch: 8, yaw: 10 }, head: { yaw: -12, pitch: -10 },
+      leftFoot: { at: [0.13, SOLE, 0.2], yaw: 6 }, rightFoot: { at: [-0.14, SOLE + 0.1, 0.56], yaw: -8, pitch: -6 },
+      leftHand: { at: [0.28, 0.94, 0.16], shape: 'Fist', point: [-0.15, -0.1, 0.98], palm: [-0.2, 0.96, 0.12], bend: [0.4, -0.35, -0.85] },
+      rightHand: { at: [-0.04, 1.22, 0.74], blade: [0.08, 0.74, 0.67], edge: [0.55, -0.52, 0.65], bend: [-0.78, -0.58, 0.22] },
+    }
+    // 3. Sharp zanshin follow-through: deep forward lunge, blade swept wide & low across, left fist tight at the red sash.
+    const end = {
+      hips: [0.03, 0.69, 0.39], turn: { yaw: 38, pitch: 14 }, waist: { pitch: 12, yaw: 12 }, chest: { pitch: 10, yaw: 14 }, head: { pitch: -14, yaw: -38 },
+      leftFoot: READY.leftFoot, rightFoot: { at: [-0.13, SOLE, 0.78], yaw: -6 },
+      leftHand: { at: [0.26, 0.78, 0.24], shape: 'Fist', point: [-0.3, -0.18, 0.94], palm: [-0.15, 0.97, 0.16], bend: [0.42, -0.55, -0.72] },
+      rightHand: { at: [0.34, 0.77, 0.72], blade: [0.92, -0.18, 0.35], edge: [0.22, -0.54, -0.81], bend: [-0.62, -0.32, 0.71] },
+    }
+    return [
+      ...pose(0, READY),
+      ...pose(10, wind),
+      ...pose(14, cut),
+      ...pose(17, end),
+      ...pose(28, change(end, { hips: [0.03, 0.682, 0.395], rightHand: up(end.rightHand, [0.015, -0.01, 0.01]) })),
+      ...pose(36, change(READY, {
+        hips: [0.01, 0.82, 0.18],
+        rightFoot: { at: [-0.16, SOLE + 0.09, 0.26], yaw: -20, pitch: 6 },
+        leftHand: { at: [0.2, 1.06, 0.32], shape: 'Relaxed', point: [-0.2, 0.65, 0.73], palm: [-0.88, -0.15, -0.25], bend: [0.05, -0.85, -0.52] },
+        rightHand: { at: [-0.28, 0.95, 0.22], blade: [0.02, -0.21, 0.98], edge: [0, -1, -0.21], bend: [-0.55, -0.65, -0.52] },
+      })),
+      { do: 'pose', action: 'copy', frame: 0, to: [43, 50] },
+      // Lift the stepping foot cleanly before moving so it never slides on the floor.
+      ...[[11, 0.07, -0.14], [16, 0.04, 0.76], [29, 0.06, 0.76], [42, 0.04, -0.17]].map(([frame, y, z]) => ({ do: 'reach', frame, limb: 'right-foot', to: [-0.14, SOLE + y, z] })),
+      { do: 'tween', frame: 5, ease: 'out' }, { do: 'tween', frame: 12, ease: 'in' }, { do: 'tween', frame: 15, ease: 'out' }, { do: 'tween', frame: 22, ease: 'smooth' },
+    ]
+  }, pins: [['left-foot', 0], ['right-foot', 0, 10], ['right-foot', 17, 28], ['right-foot', 43]] },
   Backflip: { length: 48, loop: false, steps: () => {
     const crouch = change(READY, { hips: [0, 0.57, -0.12], waist: { pitch: 27 }, chest: { pitch: 16 }, head: { pitch: -14 }, leftHand: { at: [0.38, 0.66, -0.36], point: [0.64, -0.73, -0.25], palm: [-0.76, -0.59, -0.26], bend: [0.84, 0.53, 0.1] }, rightHand: { at: [-0.44, 0.74, -0.32], blade: [-0.25, 0.17, -0.95], edge: [-0.89, 0.35, 0.3], bend: [0.68, -0.73, 0] } })
     const launch = { hips: [0, 0.99, -0.02], waist: { pitch: -6 }, chest: { pitch: -8 }, head: { pitch: -12 }, leftFoot: { at: [0.12, 0.17, 0], pitch: 40 }, rightFoot: { at: [-0.13, 0.15, -0.06], pitch: 40 },
