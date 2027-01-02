@@ -6,7 +6,7 @@ Animate any rigged 3D model in your browser or as a desktop app: a timeline, IK 
 
 ## New: joints that stay thick
 
-![The free ninja's elbow, knee and turning hand, with and without helper bones](assets/helper-bones.jpg)
+![The free ninja's turning hand, elbow and knee: from the file, and with helper bones](assets/helper-bones.jpg)
 
 Bend a knee in a game and it folds like a hose. Turn a hand and the forearm gets thin, like a wrung towel. **Add helper bones** puts small extra bones beside those joints that turn only a part of the way, and the joint keeps its thickness.
 
